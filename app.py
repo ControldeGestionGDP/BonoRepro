@@ -1429,37 +1429,37 @@ with tab2:
     st.markdown("### 📧 Enviar resultado por correo corporativo")
 
     # ==================================================
-    # Helpers HTML (Outlook-safe)
+    # Helper: HTML compacto y limpio (Outlook-safe)
     # ==================================================
-    def _estilizar_tabla_html(html: str, align_td: str = "center") -> str:
+    def _estilizar_tabla_html(html: str, align_td: str = "right") -> str:
         html = html.replace(
             "<table",
-            "<table style='border-collapse:collapse; width:auto; "
+            "<table style='border-collapse:collapse; width:auto; max-width:760px; "
             "font-family:Arial, sans-serif; font-size:12px;'"
         )
         html = html.replace(
             "<th>",
             "<th style='border:1px solid #d1d5db; background:#f3f4f6; "
-            "padding:6px 10px; text-align:center;'>"
+            "padding:6px 8px; text-align:left; white-space:nowrap;'>"
         )
         html = html.replace(
             "<td>",
-            f"<td style='border:1px solid #d1d5db; padding:6px 10px; "
-            f"text-align:{align_td};'>"
+            f"<td style='border:1px solid #d1d5db; padding:6px 8px; "
+            f"text-align:{align_td}; white-space:nowrap;'>"
         )
         return html
 
-    def tabla_html_normal(df):
-        html = df.to_html(index=False, border=1)
-        return _estilizar_tabla_html(html)
-
-    def tabla_html_invertida(df, decimales_por_fila=None):
+    # ==================================================
+    # Helper: tabla invertida (filas=campos)
+    # ==================================================
+    def tabla_html_limpia_invertida(df, decimales_por_fila=None):
         df_fmt = df.copy()
+
         for fila in df_fmt.index:
             serie = pd.to_numeric(df_fmt.loc[fila], errors="coerce")
             if serie.notna().any():
                 if decimales_por_fila and fila in decimales_por_fila:
-                    dec = decimales_por_fila[fila]
+                    dec = int(decimales_por_fila[fila])
                     df_fmt.loc[fila] = serie.apply(
                         lambda x: f"{x:.{dec}f}" if pd.notna(x) else ""
                     )
@@ -1467,176 +1467,212 @@ with tab2:
                     df_fmt.loc[fila] = serie.apply(
                         lambda x: f"{int(x)}" if pd.notna(x) else ""
                     )
+
         html = df_fmt.to_html(index=True, border=1)
-        return _estilizar_tabla_html(html)
+        return _estilizar_tabla_html(html, align_td="right")
+
+    # ==================================================
+    # Helper: tabla normal (filas = registros)
+    # ==================================================
+    def tabla_html_limpia_normal(df, decimales_por_col=None, alineacion="left"):
+        df_fmt = df.copy()
+
+        if decimales_por_col:
+            for c, dec in decimales_por_col.items():
+                if c in df_fmt.columns:
+                    df_fmt[c] = pd.to_numeric(df_fmt[c], errors="coerce").apply(
+                        lambda x: f"{x:.{int(dec)}f}" if pd.notna(x) else ""
+                    )
+
+        html = df_fmt.to_html(index=False, border=1)
+        return _estilizar_tabla_html(html, align_td=alineacion)
 
     # ==================================================
     # Inputs
     # ==================================================
-    correo_destino = st.text_input("Correo destino")
-    asunto = st.text_input("Asunto", value="Resultado Bono Reproductoras GDP")
+    correo_destino = st.text_input("Correo destino", key="correo_destino")
+    asunto = st.text_input(
+        "Asunto",
+        value="Resultado Bono Reproductoras GDP",
+        key="asunto_correo"
+    )
     mensaje = st.text_area(
         "Mensaje",
-        value="Adjunto encontrará el resultado del bono generado."
+        value="Adjunto encontrará el resultado del bono generado.",
+        key="mensaje_correo"
     )
 
-    if st.button("📨 Enviar correo"):
+    if st.button("📨 Enviar correo", key="btn_enviar_correo"):
         if not correo_destino:
             st.warning("Ingrese un correo destino")
-            st.stop()
+        else:
+            try:
+                msg = EmailMessage()
+                msg["From"] = st.secrets["EMAIL_USER"]
+                msg["To"] = correo_destino
+                msg["Subject"] = asunto
 
-        try:
-            msg = EmailMessage()
-            msg["From"] = st.secrets["EMAIL_USER"]
-            msg["To"] = correo_destino
-            msg["Subject"] = asunto
-
-            # ==================================================
-            # 📦 RESUMEN POR LOTE
-            # ==================================================
-            tabla_lote_html = tabla_html_normal(resumen_lote)
-
-            # ==================================================
-            # 💰 RESULTADO FINAL
-            # ==================================================
-            tabla_resultado_html = tabla_html_normal(df_final)
-
-            # ==================================================
-            # 🧬 BLOQUE PRODUCTIVO
-            # ==================================================
-            bloque_productivo_html = ""
-
-            # ===== PRODUCCIÓN =====
-            if tipo == "PRODUCCIÓN":
-
-                # 🔑 ETAPA GENERAL (UNA SOLA, TEXTO)
-                etapa_general = (
-                    st.session_state.datos_productivos
-                    .get(lotes[0], {})
-                    .get("ETAPA", "Primera Etapa")
+                # =========================
+                # 📦 Resumen por lote (correo)
+                # =========================
+                tabla_lote_html = tabla_html_limpia_normal(
+                    resumen_lote,
+                    decimales_por_col={"Total S/": 2, "% del total": 2},
+                    alineacion="left"
                 )
 
-                campos_prod = {
-                    "Edad (sem)": "EDAD_AVE",
-                    "Huevos sem 41": "HUEVOS_SEM_41",
-                    "Población inicial": "POBLACION_INICIAL",
-                    "Huevos / AA": "HUEVOS_POR_AA",
-                    "Huevos STD 41": "HUEVOS_STD_41",
-                    "% Cumplimiento": "PCT_CUMPLIMIENTO",
-                    "% Huevos bomba": "PCT_HUEVOS_BOMBA",
-                }
+                # =========================
+                # 💰 Resultado final (correo)
+                # =========================
+                cols_pago = [c for c in df_final.columns if c.startswith("PAGO_")]
+                if "TOTAL S/" in df_final.columns:
+                    cols_pago.append("TOTAL S/")
 
-                # ❌ SIN ETAPA AQUÍ
-                df_num = pd.DataFrame({
-                    campo: [
-                        st.session_state.datos_productivos.get(l, {}).get(key, 0)
-                        for l in lotes
-                    ]
-                    for campo, key in campos_prod.items()
-                }, index=lotes).T
-
-                bloque_productivo_html = f"""
-                <h3>🏭 Datos productivos – Producción</h3>
-                <p><b>Etapa:</b> {etapa_general}</p>
-                {tabla_html_invertida(df_num, {
-                    "Huevos / AA": 2,
-                    "% Cumplimiento": 2,
-                    "% Huevos bomba": 2
-                })}
-                """
-
-            # ===== LEVANTE =====
-            else:
-                df_h = pd.DataFrame({
-                    campo: [
-                        st.session_state.datos_productivos
-                        .get(l, {}).get("HEMBRAS", {}).get(key, 0)
-                        for l in lotes
-                    ]
-                    for campo, key in {
-                        "Edad": "EDAD",
-                        "Uniformidad (%)": "UNIFORMIDAD",
-                        "Aves entregadas": "AVES_ENTREGADAS",
-                        "Población inicial": "POBLACION_INICIAL",
-                        "% Cumpl. aves": "PCT_CUMP_AVES",
-                        "Peso": "PESO",
-                        "Peso STD": "PESO_STD",
-                        "% Cumpl. peso": "PCT_CUMP_PESO",
-                    }.items()
-                }, index=lotes).T
-
-                df_m = pd.DataFrame({
-                    campo: [
-                        st.session_state.datos_productivos
-                        .get(l, {}).get("MACHOS", {}).get(key, 0)
-                        for l in lotes
-                    ]
-                    for campo, key in {
-                        "Edad": "EDAD",
-                        "Uniformidad (%)": "UNIFORMIDAD",
-                        "Aves entregadas": "AVES_ENTREGADAS",
-                        "Población inicial": "POBLACION_INICIAL",
-                        "Peso": "PESO",
-                        "Peso STD": "PESO_STD",
-                        "% Cumpl. peso": "PCT_CUMP_PESO",
-                    }.items()
-                }, index=lotes).T
-
-                bloque_productivo_html = f"""
-                <h3>🐔 Datos productivos – Levante (Hembras)</h3>
-                {tabla_html_invertida(df_h)}
-                <h3>🐔 Datos productivos – Levante (Machos)</h3>
-                {tabla_html_invertida(df_m)}
-                """
-
-            # ==================================================
-            # 📧 CUERPO FINAL
-            # ==================================================
-            cuerpo_html = f"""
-            <html>
-            <body style="font-family:Arial, sans-serif; font-size:12px;">
-                <h2>🐔 Bono Reproductoras GDP</h2>
-
-                <table style="border-collapse:collapse; margin-bottom:10px;">
-                    <tr><td><b>Granja:</b></td><td>{st.session_state.get("granja_seleccionada","")}</td></tr>
-                    <tr><td><b>Tipo de proceso:</b></td><td>{tipo}</td></tr>
-                    {f"<tr><td><b>Etapa:</b></td><td>{etapa_general}</td></tr>" if tipo=="PRODUCCIÓN" else ""}
-                    <tr><td><b>Lotes:</b></td><td>{", ".join(lotes)}</td></tr>
-                    <tr><td><b>Fecha:</b></td><td>{pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")}</td></tr>
-                </table>
-
-                {bloque_productivo_html}
-
-                <h3>📦 Resumen por lote</h3>
-                {tabla_lote_html}
-
-                <h3>💰 Resultado final por trabajador</h3>
-                {tabla_resultado_html}
-
-                <p>{mensaje}</p>
-                <p><b>Equipo de Control de Gestión</b></p>
-            </body>
-            </html>
-            """
-
-            msg.add_alternative(cuerpo_html, subtype="html")
-
-            msg.add_attachment(
-                output.getvalue(),
-                maintype="application",
-                subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                filename="bono_reproductoras_final.xlsx"
-            )
-
-            with smtplib.SMTP("smtp.office365.com", 587) as smtp:
-                smtp.starttls()
-                smtp.login(
-                    st.secrets["EMAIL_USER"],
-                    st.secrets["EMAIL_PASS"]
+                tabla_resultado_html = tabla_html_limpia_normal(
+                    df_final,
+                    decimales_por_col={c: 2 for c in cols_pago},
+                    alineacion="left"
                 )
-                smtp.send_message(msg)
 
-            st.success("✅ Correo enviado correctamente")
+                # =========================
+                # 🧬 Datos productivos
+                # =========================
+                if tipo == "PRODUCCIÓN":
+                    campos_prod = {
+                        "Etapa": "ETAPA",
+                        "Edad (sem)": "EDAD_AVE",
+                        "Huevos sem 41": "HUEVOS_SEM_41",
+                        "Población inicial": "POBLACION_INICIAL",
+                        "Huevos / AA": "HUEVOS_POR_AA",
+                        "Huevos STD 41": "HUEVOS_STD_41",
+                        "% Cumplimiento": "PCT_CUMPLIMIENTO",
+                        "% Huevos bomba": "PCT_HUEVOS_BOMBA",
+                    }
 
-        except Exception as e:
-            st.error(f"❌ Error al enviar el correo: {e}")
+                    data_prod = {
+                        campo: [
+                            st.session_state.datos_productivos
+                            .get(lote, {})
+                            .get(key, "Primera etapa" if key == "ETAPA" else 0)
+                            for lote in lotes
+                        ]
+                        for campo, key in campos_prod.items()
+                    }
+
+                    df_prod_mail = pd.DataFrame(data_prod, index=lotes).T
+
+                    df_etapa = df_prod_mail.loc[["Etapa"]]
+                    df_num = df_prod_mail.drop(index=["Etapa"])
+
+                    bloque_productivo_html = f"""
+                    <h3>🏭 Datos productivos – Producción</h3>
+                    {_estilizar_tabla_html(df_etapa.to_html(index=True, border=1), align_td="left")}
+                    {tabla_html_limpia_invertida(df_num, {
+                        "Huevos / AA": 2,
+                        "% Cumplimiento": 2,
+                        "% Huevos bomba": 2
+                    })}
+                    """
+                else:
+                    # Hembras
+                    df_h_mail = pd.DataFrame({
+                        campo: [
+                            st.session_state.datos_productivos
+                            .get(l, {}).get("HEMBRAS", {}).get(key, 0)
+                            for l in lotes
+                        ]
+                        for campo, key in {
+                            "Edad": "EDAD",
+                            "Uniformidad (%)": "UNIFORMIDAD",
+                            "Aves entregadas": "AVES_ENTREGADAS",
+                            "Población inicial": "POBLACION_INICIAL",
+                            "% Cumpl. aves": "PCT_CUMP_AVES",
+                            "Peso": "PESO",
+                            "Peso STD": "PESO_STD",
+                            "% Cumpl. peso": "PCT_CUMP_PESO",
+                        }.items()
+                    }, index=lotes).T
+
+                    # Machos
+                    df_m_mail = pd.DataFrame({
+                        campo: [
+                            st.session_state.datos_productivos
+                            .get(l, {}).get("MACHOS", {}).get(key, 0)
+                            for l in lotes
+                        ]
+                        for campo, key in {
+                            "Edad": "EDAD",
+                            "Uniformidad (%)": "UNIFORMIDAD",
+                            "Aves entregadas": "AVES_ENTREGADAS",
+                            "Población inicial": "POBLACION_INICIAL",
+                            "Peso": "PESO",
+                            "Peso STD": "PESO_STD",
+                            "% Cumpl. peso": "PCT_CUMP_PESO",
+                        }.items()
+                    }, index=lotes).T
+
+                    bloque_productivo_html = f"""
+                    <h3>🐔 Datos productivos – Levante (Hembras)</h3>
+                    {tabla_html_limpia_invertida(df_h_mail, {
+                        "Uniformidad (%)": 2,
+                        "% Cumpl. aves": 2,
+                        "% Cumpl. peso": 2,
+                        "Peso": 3,
+                        "Peso STD": 2
+                    })}
+                    <h3>🐔 Datos productivos – Levante (Machos)</h3>
+                    {tabla_html_limpia_invertida(df_m_mail, {
+                        "Uniformidad (%)": 2,
+                        "% Cumpl. peso": 2,
+                        "Peso": 3,
+                        "Peso STD": 3
+                    })}
+                    """
+
+                # =========================
+                # CUERPO DEL CORREO
+                # =========================
+                cuerpo_html = f"""
+                <html>
+                <body style="font-family:Arial, sans-serif; font-size:12px;">
+                    <h2>Bono Reproductoras GDP</h2>
+                    <p><b>Granja:</b> {st.session_state.get("granja_seleccionada","")}</p>
+                    <p><b>Tipo de proceso:</b> {tipo}</p>
+                    <p><b>Lotes:</b> {", ".join(lotes)}</p>
+                    <p><b>Fecha:</b> {pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")}</p>
+
+                    {bloque_productivo_html}
+
+                    <h3>📦 Resumen por lote</h3>
+                    {tabla_lote_html}
+
+                    <h3>💰 Resultado final por trabajador</h3>
+                    {tabla_resultado_html}
+
+                    <p>{mensaje}</p>
+                    <p><b>Equipo de Control de Gestión</b></p>
+                </body>
+                </html>
+                """
+
+                msg.add_alternative(cuerpo_html, subtype="html")
+
+                msg.add_attachment(
+                    output.getvalue(),
+                    maintype="application",
+                    subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    filename="bono_reproductoras_final.xlsx"
+                )
+
+                with smtplib.SMTP("smtp.office365.com", 587) as smtp:
+                    smtp.starttls()
+                    smtp.login(
+                        st.secrets["EMAIL_USER"],
+                        st.secrets["EMAIL_PASS"]
+                    )
+                    smtp.send_message(msg)
+
+                st.success("✅ Correo enviado correctamente")
+
+            except Exception as e:
+                st.error(f"❌ Error al enviar el correo: {e}")
