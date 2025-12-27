@@ -1144,24 +1144,7 @@ with pd.ExcelWriter(output, engine="openpyxl") as writer:
     # 3️⃣ DATOS PRODUCTIVOS
     # =========================
     if tipo == "PRODUCCIÓN":
-
-        # 🔑 BASE NUMÉRICA (lo que se edita en pantalla)
-        df_prod_excel = st.session_state.df_prod_edit.copy()
-
-        # 🔑 FILA ETAPA (selectbox por lote)
-        fila_etapa = pd.DataFrame(
-            {
-                lote: st.session_state.datos_productivos
-                .get(lote, {})
-                .get("ETAPA", "")
-                for lote in lotes
-            },
-            index=["Etapa"]
-        )
-
-        # 🔗 Unir etapa + datos numéricos
-        df_prod_excel = pd.concat([fila_etapa, df_prod_excel])
-
+        df_prod_excel = pd.DataFrame(data_prod, index=lotes).T
         df_prod_excel.to_excel(
             writer,
             sheet_name=sheet_name,
@@ -1170,8 +1153,7 @@ with pd.ExcelWriter(output, engine="openpyxl") as writer:
         )
         fila_actual += len(df_prod_excel) + 3
 
-    else:  # ================= LEVANTE =================
-
+    else:  # LEVANTE
         df_h.to_excel(
             writer,
             sheet_name=sheet_name,
@@ -1189,7 +1171,7 @@ with pd.ExcelWriter(output, engine="openpyxl") as writer:
         fila_actual += len(df_m) + 3
 
     # =========================
-    # 4️⃣ RESUMEN POR LOTE
+    # 4️⃣ RESUMEN POR LOTE (RECALCULADO AQUÍ)
     # =========================
     pagos_cols = [c for c in df_final.columns if c.startswith("PAGO_")]
 
