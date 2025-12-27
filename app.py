@@ -1277,8 +1277,16 @@ with tab1:
 
     if tipo == "PRODUCCIÓN":
 
+        # -------- ETAPA (fila integrada) --------
+        fila_etapa = {
+            lote: st.session_state.datos_productivos
+            .get(lote, {})
+            .get("ETAPA", "")
+            for lote in lotes
+        }
+
+        # -------- CAMPOS NUMÉRICOS --------
         campos_prod = {
-            "Etapa": "ETAPA",
             "Edad (sem)": "EDAD_AVE",
             "Huevos sem 41": "HUEVOS_SEM_41",
             "Población inicial": "POBLACION_INICIAL",
@@ -1299,6 +1307,13 @@ with tab1:
         }
 
         df_prod_prev = pd.DataFrame(data_prod, index=lotes).T
+
+        # 🔑 Insertar ETAPA como primera fila
+        df_prod_prev.loc["Etapa"] = fila_etapa
+        df_prod_prev = df_prod_prev.loc[
+            ["Etapa"] + [c for c in df_prod_prev.index if c != "Etapa"]
+        ]
+
         st.dataframe(df_prod_prev, use_container_width=True)
 
     else:
@@ -1365,7 +1380,7 @@ with tab1:
     st.dataframe(df_final, use_container_width=True)
 
     # =========================
-    # RESUMEN POR LOTE (SE CREA AQUÍ)
+    # RESUMEN POR LOTE
     # =========================
     resumen_lote = (
         df_final[pagos]
@@ -1410,7 +1425,6 @@ with tab1:
     )
 
     st.plotly_chart(fig, use_container_width=True)
-
 
 # -------- TAB 2: ENVIAR POR CORREO --------
 with tab2:
@@ -1664,6 +1678,7 @@ with tab2:
 
             except Exception as e:
                 st.error(f"❌ Error al enviar el correo: {e}")
+
 
 
 
