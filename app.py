@@ -1150,7 +1150,7 @@ with pd.ExcelWriter(output, engine="openpyxl") as writer:
     # 3️⃣ DATOS PRODUCTIVOS
     # =========================
     if tipo == "PRODUCCIÓN":
-        df_prod_excel = pd.DataFrame(data_prod, index=lotes).T
+        df_prod_excel = st.session_state.df_prod_edit.copy()
         df_prod_excel.to_excel(
             writer,
             sheet_name=sheet_name,
@@ -1664,4 +1664,5 @@ with tab2:
 
             except Exception as e:
                 st.error(f"❌ Error al enviar el correo: {e}")
+
 
