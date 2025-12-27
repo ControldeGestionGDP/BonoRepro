@@ -1506,17 +1506,16 @@ with tab2:
             # ==================================================
             bloque_productivo_html = ""
 
-            # ===== SOLO PRODUCCIÓN =====
+            # ===== PRODUCCIÓN =====
             if tipo == "PRODUCCIÓN":
 
-                # 🔑 ETAPA GENERAL (UNA SOLA)
+                # 🔑 ETAPA GENERAL (UNA SOLA, TEXTO)
                 etapa_general = (
                     st.session_state.datos_productivos
                     .get(lotes[0], {})
                     .get("ETAPA", "Primera Etapa")
                 )
 
-                # ---- INDICADORES NUMÉRICOS ----
                 campos_prod = {
                     "Edad (sem)": "EDAD_AVE",
                     "Huevos sem 41": "HUEVOS_SEM_41",
@@ -1527,6 +1526,7 @@ with tab2:
                     "% Huevos bomba": "PCT_HUEVOS_BOMBA",
                 }
 
+                # ❌ SIN ETAPA AQUÍ
                 df_num = pd.DataFrame({
                     campo: [
                         st.session_state.datos_productivos.get(l, {}).get(key, 0)
@@ -1537,9 +1537,7 @@ with tab2:
 
                 bloque_productivo_html = f"""
                 <h3>🏭 Datos productivos – Producción</h3>
-
-                <p><b>🔄 Etapa:</b> {etapa_general}</p>
-
+                <p><b>Etapa:</b> {etapa_general}</p>
                 {tabla_html_invertida(df_num, {
                     "Huevos / AA": 2,
                     "% Cumplimiento": 2,
@@ -1547,11 +1545,12 @@ with tab2:
                 })}
                 """
 
-            # ===== LEVANTE (SIN ETAPA) =====
+            # ===== LEVANTE =====
             else:
                 df_h = pd.DataFrame({
                     campo: [
-                        st.session_state.datos_productivos.get(l, {}).get("HEMBRAS", {}).get(key, 0)
+                        st.session_state.datos_productivos
+                        .get(l, {}).get("HEMBRAS", {}).get(key, 0)
                         for l in lotes
                     ]
                     for campo, key in {
@@ -1568,7 +1567,8 @@ with tab2:
 
                 df_m = pd.DataFrame({
                     campo: [
-                        st.session_state.datos_productivos.get(l, {}).get("MACHOS", {}).get(key, 0)
+                        st.session_state.datos_productivos
+                        .get(l, {}).get("MACHOS", {}).get(key, 0)
                         for l in lotes
                     ]
                     for campo, key in {
@@ -1585,13 +1585,12 @@ with tab2:
                 bloque_productivo_html = f"""
                 <h3>🐔 Datos productivos – Levante (Hembras)</h3>
                 {tabla_html_invertida(df_h)}
-
                 <h3>🐔 Datos productivos – Levante (Machos)</h3>
                 {tabla_html_invertida(df_m)}
                 """
 
             # ==================================================
-            # 📧 CUERPO FINAL DEL CORREO
+            # 📧 CUERPO FINAL
             # ==================================================
             cuerpo_html = f"""
             <html>
@@ -1641,9 +1640,3 @@ with tab2:
 
         except Exception as e:
             st.error(f"❌ Error al enviar el correo: {e}")
-
-
-
-
-
-
