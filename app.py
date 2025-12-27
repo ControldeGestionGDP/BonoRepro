@@ -1499,8 +1499,6 @@ with tab2:
             # ==================================================
             # 💰 RESULTADO FINAL
             # ==================================================
-            cols_pago = [c for c in df_final.columns if c.startswith("PAGO_")]
-            cols_pago.append("TOTAL S/")
             tabla_resultado_html = tabla_html_normal(df_final)
 
             # ==================================================
@@ -1511,14 +1509,12 @@ with tab2:
             # ===== SOLO PRODUCCIÓN =====
             if tipo == "PRODUCCIÓN":
 
-                # ---- TABLA ETAPA (UNA SOLA FILA) ----
-                df_etapa = pd.DataFrame(
-                    [st.session_state.datos_productivos.get(l, {}).get("ETAPA", "Primera Etapa") for l in lotes],
-                    index=lotes,
-                    columns=["Etapa"]
-                ).T
-
-                tabla_etapa_html = tabla_html_invertida(df_etapa)
+                # 🔑 ETAPA GENERAL (UNA SOLA)
+                etapa_general = (
+                    st.session_state.datos_productivos
+                    .get(lotes[0], {})
+                    .get("ETAPA", "Primera Etapa")
+                )
 
                 # ---- INDICADORES NUMÉRICOS ----
                 campos_prod = {
@@ -1542,10 +1538,8 @@ with tab2:
                 bloque_productivo_html = f"""
                 <h3>🏭 Datos productivos – Producción</h3>
 
-                <p><b>🔄 Etapa</b></p>
-                {tabla_etapa_html}
+                <p><b>🔄 Etapa:</b> {etapa_general}</p>
 
-                <p><b>📊 Indicadores productivos</b></p>
                 {tabla_html_invertida(df_num, {
                     "Huevos / AA": 2,
                     "% Cumplimiento": 2,
@@ -1591,6 +1585,7 @@ with tab2:
                 bloque_productivo_html = f"""
                 <h3>🐔 Datos productivos – Levante (Hembras)</h3>
                 {tabla_html_invertida(df_h)}
+
                 <h3>🐔 Datos productivos – Levante (Machos)</h3>
                 {tabla_html_invertida(df_m)}
                 """
@@ -1606,6 +1601,7 @@ with tab2:
                 <table style="border-collapse:collapse; margin-bottom:10px;">
                     <tr><td><b>Granja:</b></td><td>{st.session_state.get("granja_seleccionada","")}</td></tr>
                     <tr><td><b>Tipo de proceso:</b></td><td>{tipo}</td></tr>
+                    {f"<tr><td><b>Etapa:</b></td><td>{etapa_general}</td></tr>" if tipo=="PRODUCCIÓN" else ""}
                     <tr><td><b>Lotes:</b></td><td>{", ".join(lotes)}</td></tr>
                     <tr><td><b>Fecha:</b></td><td>{pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")}</td></tr>
                 </table>
@@ -1645,7 +1641,6 @@ with tab2:
 
         except Exception as e:
             st.error(f"❌ Error al enviar el correo: {e}")
-
 
 
 
