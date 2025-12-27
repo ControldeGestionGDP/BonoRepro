@@ -730,7 +730,7 @@ if tipo == "PRODUCCIÓN":
     }
 
     # =========================
-    # ETAPA (SELECTBOX APARTE)
+    # ETAPA POR LOTE (SELECTBOX)
     # =========================
     st.markdown("### 🔄 Etapa por lote")
 
@@ -754,10 +754,12 @@ if tipo == "PRODUCCIÓN":
             st.session_state.datos_productivos[lote]["ETAPA"] = etapa
 
     # =========================
-    # DATAFRAME NUMÉRICO (PERSISTENTE)
+    # DATAFRAME NUMÉRICO (PERSISTENTE Y SINCRONIZADO)
     # =========================
-    if "df_prod_edit" not in st.session_state:
-
+    if (
+        "df_prod_edit" not in st.session_state
+        or list(st.session_state.df_prod_edit.columns) != lotes
+    ):
         data_prod = {
             campo: [
                 st.session_state.datos_productivos
@@ -774,7 +776,7 @@ if tipo == "PRODUCCIÓN":
         ).T
 
     # =========================
-    # FORMULARIO (IGUAL A LEVANTE)
+    # FORMULARIO DE EDICIÓN
     # =========================
     with st.form("form_produccion"):
 
@@ -782,7 +784,7 @@ if tipo == "PRODUCCIÓN":
             st.session_state.df_prod_edit,
             use_container_width=True,
             num_rows="fixed",
-            key="editor_produccion",  # 🔑 CLAVE CRÍTICA
+            key="editor_produccion",
             column_config={
                 lote: st.column_config.NumberColumn()
                 for lote in lotes
@@ -792,17 +794,21 @@ if tipo == "PRODUCCIÓN":
         guardar = st.form_submit_button("💾 Guardar Producción")
 
     # =========================
-    # GUARDADO
+    # GUARDADO (DEFENSIVO – SIN ERRORES)
     # =========================
     if guardar:
         st.session_state.df_prod_edit = df_edit.copy()
 
         for lote in lotes:
             st.session_state.datos_productivos.setdefault(lote, {})
+
             for campo, key in campos_prod.items():
-                st.session_state.datos_productivos[lote][key] = float(
-                    df_edit.loc[campo, lote]
+                valor = (
+                    df_edit.at[campo, lote]
+                    if lote in df_edit.columns
+                    else 0
                 )
+                st.session_state.datos_productivos[lote][key] = float(valor)
 
             st.session_state.datos_productivos[lote]["VALIDACION"] = "CERRADO"
 
@@ -1658,3 +1664,4 @@ with tab2:
 
             except Exception as e:
                 st.error(f"❌ Error al enviar el correo: {e}")
+
