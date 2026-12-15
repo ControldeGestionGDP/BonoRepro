@@ -1,4 +1,4 @@
-"""BonoRepro V1.4.2 | gestión por lote, aprobaciones y avisos corporativos.
+"""BonoRepro V1.4.3 | gestión por lote, aprobaciones y avisos corporativos.
 El diario es la única fuente de verdad. No se modifica ni borra el historial.
 """
 from __future__ import annotations
@@ -1311,6 +1311,166 @@ def dispatch14(svc,cfg,nid,admin_only=False,transport=send14):
     return result
 
 
+# ---------- V1.4.3: altas masivas y entrega ordenada por actividad ----------
+MAX_LOTS15=100
+GEN15=('Por confirmar','ROSS','COBB')
+
+def genetic15(v):
+    v=text(v)
+    if not v or norm(v)=='POR CONFIRMAR':return 'Por confirmar'
+    if norm(v) in ('ROSS','COBB'):return norm(v)
+    raise RuleError('Genética inválida. Usa ROSS, COBB o Por confirmar.')
+
+def normalize_rows15(rows):
+    if not isinstance(rows,list) or not rows or len(rows)>MAX_LOTS15:raise RuleError('Ingresa entre 1 y 100 lotes por operación.')
+    out=[];seen=set()
+    for i,r in enumerate(rows,1):
+        code=normalize_lot(r.get('code'));gen=genetic15(r.get('genetic'))
+        if code in seen:raise RuleError(f'Lote repetido: {code}. Corrige la lista antes de guardar.')
+        seen.add(code);out.append({'code':code,'genetic':gen})
+    return out
+
+def parse_text_lots15(raw,gen='Por confirmar'):
+    return normalize_rows15([{'code':v.strip(),'genetic':gen} for v in re.split(r'[,;\n\t]+',str(raw or '')) if v.strip()])
+
+def book15(title,headers,rows,meta,instructions):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font,PatternFill,Alignment
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.datavalidation import DataValidation
+    w=Workbook();sh=w.active;sh.title=title;sh.append(headers)
+    for r in rows:sh.append(r)
+    for c in sh[1]:c.fill=PatternFill('solid',fgColor='094780');c.font=Font(color='FFFFFF',bold=True);c.alignment=Alignment(vertical='center',wrap_text=True)
+    sh.row_dimensions[1].height=30;sh.freeze_panes='B2';sh.auto_filter.ref=sh.dimensions
+    for j,h in enumerate(headers,1):
+        sh.column_dimensions[get_column_letter(j)].width=48 if 'SUSTENTO' in h or 'REFERENCIA' in h else 24
+        for row in sh.iter_rows(min_row=2,max_row=sh.max_row,min_col=j,max_col=j):
+            c=row[0];c.number_format='@';c.alignment=Alignment(vertical='center',wrap_text=True)
+            if isinstance(c.value,str):c.data_type='s'
+            if j==len(headers) or (title=='Lotes' and j==2):c.fill=PatternFill('solid',fgColor='FFF3E8')
+    if title=='Lotes':
+        dv=DataValidation(type='list',formula1='"ROSS,COBB,Por confirmar"',allow_blank=True);dv.showErrorMessage=True;sh.add_data_validation(dv);dv.add('B2:B101')
+    info=w.create_sheet('Instrucciones');info.append(['BonoRepro | Cómo completar']);info.column_dimensions['A'].width=100
+    for line in instructions:info.append([line]);info.cell(info.max_row,1).alignment=Alignment(wrap_text=True);info.row_dimensions[info.max_row].height=32
+    info['A1'].fill=PatternFill('solid',fgColor='094780');info['A1'].font=Font(color='FFFFFF',bold=True)
+    ctrl=w.create_sheet('Control');ctrl.sheet_state='hidden'
+    for k,v in meta.items():ctrl.append([k,v]);
+    buf=io.BytesIO();w.save(buf);return buf.getvalue()
+
+def lots_template15(farm):
+    if farm not in FARMS:raise RuleError('Granja inválida.')
+    return book15('Lotes',['LOTE','GENÉTICA'],[[None,None] for _ in range(100)],{'Formato':'BR143_LOTES','Granja':farm},['Una fila por lote. Código en texto para conservar ceros iniciales.','Genética: ROSS, COBB o Por confirmar. Puedes mezclar genéticas.','El archivo corresponde a '+farm+'. No cambies los encabezados.','No es necesario indicar galpones. El sistema identifica lotes ya registrados.'])
+
+def read_book15(blob,title,headers,meta):
+    # A workbook is data, never executable. Reject formulas even if cached.
+    from openpyxl import load_workbook
+    w0=open_xlsx(blob);w0.close()
+    w=load_workbook(io.BytesIO(blob),read_only=True,data_only=False,keep_links=False)
+    try:
+        if not {'Control',title}<=set(w.sheetnames):raise RuleError('Descarga el formato de esta actividad desde BonoRepro.')
+        ctrl=w['Control'];pairs=list(ctrl.iter_rows(max_row=20,max_col=2,values_only=True));found={a:b for a,b in pairs if a is not None}
+        if found!=meta:raise RuleError('Formato de otra granja, expediente o revisión. Descarga el formato actual.')
+        sh=w[title];it=sh.iter_rows(max_row=min(sh.max_row or 102,102),max_col=len(headers)+1)
+        head=[c.value for c in next(it,())]
+        if head[:len(headers)]!=headers or any(v is not None for v in head[len(headers):]):raise RuleError('No cambies los encabezados del formato.')
+        if (sh.max_row or 0)>102 or (sh.max_column or 0)>len(headers)+1:raise RuleError('El formato supera el tamaño permitido.')
+        out=[]
+        for i,cells in enumerate(it,2):
+            if any(c.data_type=='f' for c in cells):raise RuleError(f'Fila {i}: utiliza valores, no fórmulas.')
+            values=[c.value for c in cells]
+            if any(v is not None for v in values[len(headers):]):raise RuleError(f'Fila {i}: hay columnas adicionales.')
+            row=values[:len(headers)]
+            if any(v not in (None,'') for v in row):out.append(row)
+        return out
+    finally:w.close()
+
+def parse_lots15(blob,farm):
+    rows=read_book15(blob,'Lotes',['LOTE','GENÉTICA'],{'Formato':'BR143_LOTES','Granja':farm})
+    return normalize_rows15([{'code':str(int(r[0])) if isinstance(r[0],float) and r[0].is_integer() else r[0],'genetic':r[1]} for r in rows])
+
+def resolve_lots15(s,farm,rows,selected=()):
+    if farm not in FARMS:raise RuleError('Granja inválida.')
+    rows=normalize_rows15(rows) if rows else []
+    local={v['code']:v for v in s['lots'].values() if v['farm']==farm}
+    ids=list(selected);new=[];reused=[]
+    if len(ids)!=len(set(ids)) or any(k not in s['lots'] or s['lots'][k]['farm']!=farm for k in ids):raise RuleError('Selecciona lotes de la misma granja.')
+    for r in rows:
+        v=local.get(r['code'])
+        if v:
+            if r['genetic']!='Por confirmar' and r['genetic']!=v['genetic']:raise RuleError(f"Lote {r['code']}: genética distinta del catálogo. Corrige el dato antes de continuar.")
+            if v['id'] not in ids:ids.append(v['id'])
+            reused.append(v['code'])
+        else:new.append(r)
+    if len(ids)+len(new)>MAX_LOTS15:raise RuleError('Máximo 100 lotes por expediente u operación.')
+    return ids,new,reused
+
+def stage_meta15(pr,step):return {'Formato':'BR143_ETAPA','Expediente':pr['id'],'Revision':pr['revision'],'Actividad':step+1,'Granja':pr['farm'],'Periodo':pr['period'],'Tipo':pr['type']}
+
+def stage_rows15(pr,s,step):
+    prior=pr.get('lot_refs15',{}).get('0',{});fallback=pr['done'][0]['evidence'] if step==1 and pr['done'] else ''
+    return [[s['lots'][k]['code'],s['lots'][k]['genetic'],*([prior.get(k,fallback)] if step==1 else []),None] for k in pr['lots']]
+
+def stage_headers15(step):return ['LOTE','GENÉTICA',*(['REFERENCIA CIERRE'] if step==1 else []),'SUSTENTO '+('CIERRE' if step==0 else 'ENVÍO')]
+
+def stage_template15(pr,s,step):
+    if step not in (0,1):raise RuleError('Actividad no válida para este formato.')
+    return book15('Actividad',stage_headers15(step),stage_rows15(pr,s,step),stage_meta15(pr,step),['Completa únicamente la última columna naranja.','Una constancia por lote. No cambies códigos, genética, referencias anteriores ni encabezados.','Guarda el archivo y súbelo al expediente para confirmar esta actividad.'])
+
+def validate_stage_refs15(s,pr,refs):
+    if not isinstance(refs,dict) or set(refs)!=set(pr['lots']):raise RuleError('Completa el sustento de todos los lotes del expediente.')
+    return {k:clean(v,'Sustento por lote',250) for k,v in refs.items()}
+
+def parse_stage15(blob,pr,s,step):
+    rows=read_book15(blob,'Actividad',stage_headers15(step),stage_meta15(pr,step));expected={r[0]:r[:-1] for r in stage_rows15(pr,s,step)};bycode={s['lots'][k]['code']:k for k in pr['lots']};refs={}
+    for r in rows:
+        code=normalize_lot(r[0]);k=bycode.get(code)
+        if k is None or k in refs or r[:-1]!=expected[code]:raise RuleError('Lote duplicado, ajeno al expediente o datos precargados modificados.')
+        refs[k]=r[-1]
+    return validate_stage_refs15(s,pr,refs)
+
+_apply15_prev=apply
+
+def apply(s,e):
+    kind=e['event_type'];p=json.loads(e['payload_json'])
+    if kind=='LOT_BATCH15':
+        if e['revision']!=1 or e['role'] not in ('admin','asistente_prod','asistente_cg') or e['farm'] not in FARMS or not e['actor']:raise RuleError('Alta masiva no autorizada.')
+        items=p['new'];existing=p['existing'];proc=p.get('process');farm=e['farm']
+        canonical=normalize_rows15([{'code':r['code'],'genetic':r['genetic']} for r in items]) if items else []
+        if len(existing)+len(items)>MAX_LOTS15 or len(existing)!=len(set(existing)) or any(k not in s['lots'] or s['lots'][k]['farm']!=farm for k in existing):raise RuleError('Lotes existentes inválidos.')
+        if not items and not proc:raise RuleError('No hay nuevos lotes.')
+        if len({r['id'] for r in items})!=len(items):raise RuleError('Identificadores duplicados.')
+        for r,canon in zip(items,canonical):
+            _apply15_prev(s,{**e,'event_type':'LOT_CREATE','entity_id':r['id'],'payload_json':json.dumps({**canon,'galpones':[]},ensure_ascii=False)})
+        if proc:
+            _apply15_prev(s,{**e,'event_type':'PROCESS_CREATE','payload_json':json.dumps({**proc,'lots':existing+[r['id'] for r in items],'notify14':True},ensure_ascii=False)})
+        return
+    if kind=='COMPLETE' and 'lot_refs15' in p:
+        pr=s['processes'].get(e['entity_id']);step=p['step']
+        if not pr or step not in (0,1):raise RuleError('Entrega de lotes fuera de actividad.')
+        refs=validate_stage_refs15(s,pr,p['lot_refs15']);_apply15_prev(s,e);pr.setdefault('lot_refs15',{})[str(step)]=refs;return
+    _apply15_prev(s,e)
+    if kind=='REOPEN':
+        pr=s['processes'][e['entity_id']];pr['lot_refs15']={k:v for k,v in pr.get('lot_refs15',{}).items() if int(k)<p['step']}
+
+_Service15_prev=Service
+class Service(_Service15_prev):
+    def batch_lots15(self,farm,rows,selected=(),process=None):
+        allow(self.user,farm,'admin','asistente_prod','asistente_cg')
+        def build(s):
+            ids,new,reused=resolve_lots15(s,farm,rows,selected)
+            if not process and not new:raise RuleError('Todos estos lotes ya están registrados. No se duplicaron.')
+            if process and not (ids or new):raise RuleError('Selecciona o registra al menos un lote.')
+            entity=('BON-' if process else 'BATCH-')+uuid.uuid4().hex[:16]
+            return event('LOT_BATCH15',entity,1,self.user,farm,{'existing':ids,'new':[{**r,'id':'LOT-'+uuid.uuid4().hex[:16]} for r in new],'process':process,'reused':reused})
+        return self.store.commit(build)
+    def submit_lot_stage15(self,pid,expected,step,refs):
+        if step not in (0,1):raise RuleError('Actividad inválida.')
+        def build(s):
+            pr=checked_process(s,pid,expected,step,self.user);valid=validate_stage_refs15(s,pr,refs)
+            note=f'{len(valid)} lotes con sustento individual registrado en BonoRepro.'
+            return event('COMPLETE',pid,expected+1,self.user,pr['farm'],{'step':step,'evidence':note,'lot_refs15':valid})
+        return self.store.commit(build)
+
 if __name__ == "__main__" and sys.argv[1:] == ["--crear-usuario"]:
     crear_usuario_cli()
 elif __name__ == "__main__":
@@ -1434,6 +1594,13 @@ elif __name__ == "__main__":
     }
     @media(max-width:360px){[data-testid="stMainBlockContainer"]{padding-inline:.65rem!important}.kpi{display:block}.kpi-icon{margin-bottom:5px}.timeline-card .tile{gap:6px}.timeline-card .tile .day{font-size:.64rem}}
 
+
+    .current15{background:#fff;border:1px solid var(--line);border-left:4px solid var(--orange);border-radius:10px;padding:15px 18px;margin:4px 0 6px}.current15 span{font-size:.72rem;color:var(--blue);font-weight:750;letter-spacing:.04em}.current15 h3{color:var(--blue);margin:6px 0;padding:0}.current15 p{color:var(--muted);margin:4px 0;font-size:.85rem}
+    [data-testid="stMain"] :is(button[kind="primary"],button[data-testid="stBaseButton-primary"],button[data-testid="stBaseButton-primaryFormSubmit"]){background:#094780!important;border-color:#094780!important;color:white!important}
+    [data-testid="stMain"] :is(button[kind="primary"],button[data-testid="stBaseButton-primary"],button[data-testid="stBaseButton-primaryFormSubmit"]):hover:not(:disabled){background:#07345e!important;border-color:#07345e!important}
+    [data-testid="stMain"] button:disabled{opacity:.55!important;cursor:not-allowed!important}
+    [data-testid="stMain"] [role="radio"][aria-checked="true"]{color:var(--blue)!important}
+    @media(max-width:700px){.current15{padding:12px 14px}.current15 h3{font-size:1rem!important}}
     </style>''',unsafe_allow_html=True)
 
     def esc(v): return html.escape(str(v))
@@ -1554,7 +1721,7 @@ elif __name__ == "__main__":
     if st.session_state.get('rt_flash'):st.success(st.session_state.pop('rt_flash'))
     def email_config14():
         return {} if DEMO else st.secrets.get('email',{})
-    def perform(fn,message):
+    def perform(fn,message,open_process=False):
         try: e=fn()
         except (RuleError,StorageError) as ex:st.error(str(ex));return
         except Exception as ex:
@@ -1568,6 +1735,9 @@ elif __name__ == "__main__":
                     outcome=dispatch14(svc,cfg,n['id']);message+=' · Correo: '+outcome.lower()+'.'
                 elif n:message+=' · Aviso guardado en bandeja.'
             except Exception:message+=' · Actividad guardada; verifica el aviso en Administración.'
+        if open_process and isinstance(e,dict):
+            st.session_state.rt_selected=e['entity_id'];st.session_state.rt_nav='Expedientes'
+            for k in ('exp_period','exp_farm','exp_type','exp_select'):st.session_state.pop(k,None)
         st.session_state.rt_flash=message;st.rerun()
 
     def status(p):return display_status(p)
@@ -1616,20 +1786,68 @@ elif __name__ == "__main__":
                 a,b,c=st.columns([3,2,1.4]);a.markdown(f"**{p['farm']} · {p['type']}**");a.caption('Lotes: '+labels(p)+' · '+p['period']);b.markdown('**'+status(p)+'**');b.caption(nextstep(p));c.markdown(f"**{len(p['done'])}/9 actividades**");c.progress(len(p['done'])/9)
                 if st.button('Abrir expediente →',key='open_'+p['id']):go(p)
 
+    def lot_input15(farm,key,optional=False):
+        mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        method=st.radio('Cómo ingresar los lotes', ['Escribir o pegar códigos','Importar Excel'],horizontal=True,key=key+'_method')
+        try:
+            if method=='Importar Excel':
+                st.download_button('Descargar formato de lotes',lots_template15(farm),file_name=f'01_Lotes_{farm.replace(" ","_")}.xlsx',mime=mime,key=key+'_download',use_container_width=True)
+                upload=st.file_uploader('Subir formato completado',type=['xlsx'],key=key+'_file_'+farm)
+                if not upload:return [] if optional else None
+                rows=parse_lots15(upload.getvalue(),farm)
+            else:
+                raw=st.text_area('Códigos de lote',placeholder='228, 229, 230, 231, 232, 233',height=90,key=key+'_codes_'+farm,help='Separa con coma, punto y coma o una línea por lote. No necesitas escribirlos uno por uno.')
+                gen=st.selectbox('Genética para estos lotes',GEN15,key=key+'_gen_'+farm)
+                if not raw.strip():return [] if optional else None
+                rows=parse_text_lots15(raw,gen)
+            _,new,reused=resolve_lots15(state,farm,rows)
+            st.caption(f'{len(new)} nuevos · {len(reused)} existentes (se reutilizan, no se duplican).')
+            if st.checkbox('Ver lista de lotes',key=key+'_preview'):
+                st.dataframe([{'Lote':r['code'],'Genética':r['genetic'],'Estado':'Ya registrado' if r['code'] in reused else 'Nuevo'} for r in rows],hide_index=True,use_container_width=True)
+            return rows
+        except RuleError as ex:st.error(str(ex));return None
+
     def create_process_ui():
         if not can_create:return
-        with st.expander('＋ Nuevo expediente de bono',expanded=not bool(processes)):
-            farm=st.selectbox('Granja del expediente',farms,key='new_pr_farm'); eligible={k:v for k,v in lots.items() if v['farm']==farm}
-            if not eligible:
-                st.markdown('**Primero registra un lote**')
-                st.caption('Registra el código del lote en la granja. Los galpones son opcionales.')
-                if st.button('Ir a Granjas y lotes →',key='onboard_lots',type='primary',use_container_width=True):
-                    st.session_state['catalog_farm']=farm;navigate('Granjas y lotes')
-                return
-            with st.form('create_process',clear_on_submit=False):
-                a,b=st.columns(2); year=a.number_input('Año',min_value=2000,max_value=2099,value=date_today().year,step=1);month=b.selectbox('Mes',list(range(1,13)),index=date_today().month-1,format_func=lambda m:f'{m:02}')
-                typ=st.selectbox('Tipo de bono',TYPES);ls=st.multiselect('Lotes incluidos',list(eligible),format_func=lambda k:eligible[k]['code']+' · '+eligible[k]['genetic']);note=st.text_area('Comentario inicial (opcional)',max_chars=500)
-                if st.form_submit_button('Crear expediente',type='primary',use_container_width=True):perform(lambda:svc.create_process(farm,f'{year:04}-{month:02}',typ,ls,note),'Expediente creado. Ya está disponible para el responsable del cierre.')
+        with st.expander('＋ Iniciar un bono',expanded=not bool(processes)):
+            st.caption('Selecciona la granja, el periodo y los lotes. Puedes incorporar nuevos lotes sin salir de esta pantalla.')
+            farm=st.selectbox('Granja del expediente',farms,key='new_pr_farm')
+            a,b=st.columns(2);year=a.number_input('Año',min_value=2000,max_value=2099,value=date_today().year,step=1,key='new_year15');month=b.selectbox('Mes',list(range(1,13)),index=date_today().month-1,format_func=lambda m:f'{m:02}',key='new_month15')
+            typ=st.selectbox('Tipo de bono',TYPES,key='new_type15');eligible={k:v for k,v in lots.items() if v['farm']==farm and not any(k in pr['lots'] and pr['type']==typ and pr['status']!='Cancelado' for pr in processes.values())}
+            ls=st.multiselect('Lotes ya registrados',list(eligible),format_func=lambda k:eligible[k]['code']+' · '+eligible[k]['genetic'],key='new_lots15_'+farm+'_'+typ)
+            add=st.checkbox('Agregar otros lotes por texto o Excel',value=not bool(eligible),key='new_add15_'+farm+'_'+typ)
+            rows=lot_input15(farm,'new15_'+farm+'_'+typ,True) if add else []
+            note=st.text_input('Comentario (opcional)',max_chars=500,key='new_note15')
+            try:
+                if rows is not None:
+                    ids,new,_=resolve_lots15(state,farm,rows,ls);blocked=[lots[k]['code'] for k in ids if k not in eligible]
+                    if blocked:raise RuleError('Estos lotes ya tienen expediente de este tipo: '+', '.join(blocked))
+                    count=len(ids)+len(new);st.caption(f'{count} lote(s) en el nuevo expediente.')
+                    if st.button('Crear y continuar al cierre de lotes',type='primary',use_container_width=True,disabled=not count,key='create15'):
+                        perform(lambda:svc.batch_lots15(farm,rows,ls,{'period':f'{year:04}-{month:02}','type':typ,'note':note}),'Expediente creado. Continúa con la primera actividad.',open_process=True)
+            except RuleError as ex:st.error(str(ex))
+
+    def lot_stage_ui15(p,i):
+        key=p['id']+'_'+str(p['revision'])
+        st.caption('Todos los lotes del expediente se procesan juntos. No es necesario registrarlos nuevamente.')
+        st.dataframe([dict(zip(stage_headers15(i)[:-1],r[:-1])) for r in stage_rows15(p,state,i)],hide_index=True,use_container_width=True)
+        method=st.radio('Cómo registrar la actividad',['Una constancia para todos','Excel por lote'],horizontal=True,key='stage15_mode_'+key)
+        refs=None
+        if method=='Excel por lote':
+            st.download_button('Descargar formato precargado',stage_template15(p,state,i),file_name=f'{p["id"]}_{i+1:02}_'+('Cierre' if i==0 else 'Envio')+'.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='stage15_down_'+key,use_container_width=True)
+            up=st.file_uploader('Subir formato completado',type=['xlsx'],key='stage15_up_'+key)
+            if up:
+                try:
+                    refs=parse_stage15(up.getvalue(),p,state,i);st.success(f'{len(refs)} lotes validados.')
+                except RuleError as ex:st.error(str(ex))
+        else:
+            why=st.text_area('Referencia o constancia para todos los lotes',max_chars=250,key='stage15_ref_'+key)
+            if why.strip():refs={k:why for k in p['lots']}
+        if st.button('Confirmar '+('cierre de lotes' if i==0 else 'envío de lotes'),type='primary',use_container_width=True,disabled=refs is None,key='stage15_save_'+key):
+            perform(lambda:svc.submit_lot_stage15(p['id'],p['revision'],i,refs),'Actividad completada. El siguiente responsable ya tiene los lotes disponibles.')
+        with st.expander('Registrar observación'):
+            why=st.text_area('Motivo de observación',max_chars=500,key='stage15_obs_'+key)
+            if st.button('Guardar observación',key='stage15_obsave_'+key,use_container_width=True):perform(lambda:svc.change(p['id'],p['revision'],'OBSERVE',why),'Observación registrada.')
 
     def personal_enabled():
         return DEMO or st.secrets.get('REPROTRACK_PERSONAL_DATA_ENABLED',False) is True
@@ -1848,10 +2066,12 @@ elif __name__ == "__main__":
             for col,values in zip(st.columns(3),[('Lotes registrados',len(local),'De '+farm,'list','#094780','#e6f0fa'),('Bonos en gestión',sum(p['status']=='En gestión' for p in fps),'Expedientes abiertos','clock','#bd560c','#fff0e3'),('Pagos registrados',sum(p['status']=='Pagado registrado' for p in fps),'Expedientes finalizados','check','#16845d','#e3f5eb')]):
                 with col:kpi(*values)
         if can_create:
-            with st.expander('＋ Registrar lote',expanded=not local):
-                with st.form('lot_direct_'+farm):
-                    a,b=st.columns([2,1]);code=a.text_input('Código del lote',max_chars=60,placeholder='Ej. 228');gen=b.selectbox('Genética',['Por confirmar','ROSS','COBB'])
-                    if st.form_submit_button('Guardar lote',type='primary',use_container_width=True):perform(lambda:svc.create_lot(farm,code,[],gen),'Lote registrado.')
+            with st.expander('＋ Registrar lotes',expanded=not local):
+                st.caption('Registra uno o varios lotes en una sola operación. Usa Excel si cada lote tiene una genética diferente.')
+                rows=lot_input15(farm,'catalog15_'+farm)
+                if rows is not None:
+                    if st.button('Guardar lotes',type='primary',use_container_width=True,key='save_catalog15_'+farm):
+                        perform(lambda:svc.batch_lots15(farm,rows),'Lotes registrados correctamente. Los existentes no se duplicaron.')
         if local:
             query=norm(st.text_input('Buscar lote',key='lot_search_'+farm,placeholder='Código de lote'))
             for v in local:
@@ -1879,7 +2099,8 @@ elif __name__ == "__main__":
     elif nav=='Expedientes':
         hero('Expedientes de bonos','Todo el expediente en un solo lugar: participantes, asistencia, cálculo y trazabilidad.')
         live_manual(nav)
-        create_process_ui();ps=filter_processes('exp',True)
+        ps=filter_processes('exp',True)
+        if not ps:create_process_ui()
         if not ps:cards(ps)
         else:
             ids=[p['id'] for p in ps];selected=st.session_state.get('rt_selected')
@@ -1887,16 +2108,17 @@ elif __name__ == "__main__":
             pid=st.selectbox('Selecciona expediente',ids,index=ids.index(selected) if selected in ids else 0,format_func=lambda k:f"{processes[k]['farm']} | {processes[k]['type']} | {labels(processes[k])} | {processes[k]['period']}",key='exp_select')
             p=processes[pid];st.session_state.rt_selected=pid
             with st.container(border=True):
-                st.markdown('### '+p['type']);st.caption(p['id']+' · '+p['farm']+' · '+p['period']+' · Lotes '+labels(p));a,b,c=st.columns(3);a.metric('Avance',f'{len(p["done"])}/9');b.metric('Revisión',p['revision']);c.write('**'+status(p)+'**');c.caption(nextstep(p));st.progress(len(p['done'])/9);timeline(p)
+                st.markdown('### '+p['type']);st.caption(p['id']+' · '+p['farm']+' · '+p['period']+' · Lotes '+labels(p));a,b,c=st.columns(3);a.metric('Avance',f'{len(p["done"])}/9');b.metric('Revisión',p['revision']);c.write('**'+status(p)+'**');c.caption(nextstep(p));st.progress(len(p['done'])/9)
                 if p['note']:st.write('Comentario: '+p['note'])
                 if p['observation']:st.warning('Observación vigente: '+p['observation']['evidence'])
                 if p.get('closure'):st.info('Motivo de cierre: '+p['closure']['evidence'])
             if p['status']=='En gestión':
-                i=len(p['done']);day,name,role,hint=STEPS[i];st.subheader('Siguiente actividad · '+name);st.caption(ROLES[role]+' · Fecha planificada: '+due(p['period'],i).strftime('%d/%m/%Y'));st.info(hint)
+                i=len(p['done']);day,name,role,hint=STEPS[i];st.markdown(f'<div class="current15"><span>ACTIVIDAD {i+1} DE 9 · DÍA {day}</span><h3>{esc(name)}</h3><p>{esc(ROLES[role])} · {due(p["period"],i):%d/%m/%Y}</p><p>{esc(hint)}</p></div>',unsafe_allow_html=True)
                 if i>=5:
                     st.caption('Validación interna vinculada a la revisión exacta del cálculo. No ejecuta transferencias bancarias.')
                     if p.get('calculation'):st.warning('El cálculo RT12 guardado no está conciliado; Coordinación debe devolver la etapa de cálculo antes de continuar.')
-                if i in (2,3,4) and u['role']==role:structured_step(p,i)
+                if i in (0,1) and u['role']==role:lot_stage_ui15(p,i)
+                elif i in (2,3,4) and u['role']==role:structured_step(p,i)
                 elif u['role']==role and i>=5 and not personal_enabled():
                     st.warning('La administración debe habilitar los datos de personal antes de revisar la propuesta económica.')
                 elif u['role']==role and i>=5:
@@ -1943,6 +2165,10 @@ elif __name__ == "__main__":
                         if st.form_submit_button('Eliminar expediente',use_container_width=True):
                             if confirm_archive:perform(lambda:svc.archive14(pid,p['revision'],'PROCESS_ARCHIVE14',reason),'Expediente retirado; histórico conservado.')
                             else:st.error('Confirma la eliminación.')
+            with st.expander('Ver las 9 actividades y sus responsables',expanded=False):timeline(p)
+            if p.get('lot_refs15'):
+                with st.expander('Constancias de cierre y envío de lotes'):
+                    st.dataframe([{'Lote':lots[k]['code'],'Cierre':p['lot_refs15'].get('0',{}).get(k,''),'Envío':p['lot_refs15'].get('1',{}).get(k,'')} for k in p['lots']],hide_index=True,use_container_width=True)
             tab1,tab2,tab3=st.tabs(['Personal y asistencia','Cálculo del bono','Historial de actividades'])
             with tab1:
                 if not p.get('participants') and not p.get('attendance'):empty('Información aún no registrada','Los participantes y la asistencia estarán disponibles al completar sus actividades.')
@@ -1956,6 +2182,7 @@ elif __name__ == "__main__":
                 st.subheader('Actividades realizadas');st.dataframe([{'Actividad':STEPS[d['step']][1],'Responsable':d['actor'],'Fecha':d['at'],'Referencia':d['evidence']} for d in p['done']],hide_index=True,use_container_width=True)
                 with st.expander('Historial de este expediente'):
                     st.dataframe([{'Revisión':e['revision'],'Evento':e['event_type'],'Usuario':e['actor'],'Fecha':e['timestamp'],'Detalle':json.loads(e['payload_json']).get('evidence',e['event_type'])} for e in state['events'] if e['entity_id']==pid],hide_index=True,use_container_width=True)
+        if ps:create_process_ui()
     elif nav=='Maestro de personal':
         show_personal()
     elif nav=='Histórico y auditoría':
