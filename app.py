@@ -1,8 +1,8 @@
-"""BonoRepro V1.4 | gestión por lote, aprobaciones y avisos corporativos.
+"""BonoRepro V1.4.2 | gestión por lote, aprobaciones y avisos corporativos.
 El diario es la única fuente de verdad. No se modifica ni borra el historial.
 """
 from __future__ import annotations
-import calendar, datetime as dt, hashlib, hmac, json, re, secrets, sqlite3, threading, unicodedata, uuid
+import calendar, datetime as dt, hashlib, hmac, json, re, secrets, sqlite3, threading, unicodedata, uuid, time, logging
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from contextlib import closing
@@ -170,28 +170,53 @@ class SheetsStore:
                 existing.add(sid); rows=[header]+(CATALOG if name=='RT1_Granjas' else [])
                 req.extend([{'addSheet':{'properties':{'sheetId':sid,'title':name,'gridProperties':{'rowCount':max(100,len(rows)+1),'columnCount':len(header),'frozenRowCount':1}}}}, {'updateCells':{'start':{'sheetId':sid,'rowIndex':0,'columnIndex':0},'rows':[self.cells(r) for r in rows],'fields':'userEnteredValue'}}])
             self.book.batch_update({'requests':req}); self.events()
+    @staticmethod
+    def _read_retry(fn):
+        for i in range(3):
+            try: return fn()
+            except (RuleError,StorageError): raise
+            except Exception as exc:
+                response=getattr(exc,'response',None)
+                status=getattr(response,'status_code',None) or getattr(exc,'code',None)
+                transient=status in (408,429,500,502,503,504) or isinstance(exc,(TimeoutError,ConnectionError)) or type(exc).__name__ in ('ReadTimeout','ConnectTimeout','ConnectionError','Timeout')
+                if transient and i<2: time.sleep(.6*(2**i));continue
+                suffix=f' (HTTP {status})' if isinstance(status,int) else ''
+                if status in (401,403):raise StorageError('Google no autorizó la lectura. Revisa los permisos de la cuenta de servicio'+suffix+'.') from exc
+                if status==429:raise StorageError('Google alcanzó el límite temporal de consultas. Actualiza la vista más tarde; no se repitió ninguna escritura.') from exc
+                raise StorageError('No se pudo leer o verificar el registro en Google'+suffix+'. Actualiza la vista antes de repetir.') from exc
     def events(self):
-        if not self.initialized(): raise StorageError('Base RT1 aún no inicializada.')
-        result=self.book.values_batch_get(["'RT1_Granjas'","'RT1_Registro'"],params={'valueRenderOption':'UNFORMATTED_VALUE'}).get('valueRanges',[])
+        # A single values request reads both RT1 sheets. The catalogue and journal
+        # headers are validated on every read; no metadata request is needed here.
+        result=self._read_retry(lambda:self.book.values_batch_get(["'RT1_Granjas'","'RT1_Registro'"],params={'valueRenderOption':'UNFORMATTED_VALUE'})).get('valueRanges',[])
         if len(result)!=2: raise StorageError('Lectura incompleta de Sheets.')
         if result[0].get('values',[])!=[CAT_HEADER]+CATALOG: raise StorageError('Catálogo RT1 modificado. No se permiten escrituras.')
         return read_rows(result[1].get('values',[]))
     def commit(self,builder):
         with self.lock:
             s=replay(self.events()); e=builder(s); apply(s,e)
-            sid=self.sheets()['RT1_Registro'].id
+            ref=e['event_id'][:8]
+            meta=self._read_retry(self.sheets)
+            if 'RT1_Registro' not in meta:raise StorageError('No se encontró RT1_Registro. No se realizó la escritura.')
+            sid=meta['RT1_Registro'].id
             try:
                 self.book.batch_update({'requests':[{'appendCells':{'sheetId':sid,'rows':[self.cells(row_of(e))],'fields':'userEnteredValue'}}]})
             except Exception as exc:
-                # No repetir ciegamente: la API puede haber confirmado sin devolver respuesta.
+                # Never repeat an append automatically, including when the API timed out.
                 try:
                     events=self.events(); replay(events)
                     if any(x==e for x in events): return e
                 except Exception: pass
-                raise StorageError('No se confirmó la escritura. Actualiza la vista antes de volver a intentar; no se reenvió automáticamente.') from exc
-            confirmed=self.events(); replay(confirmed)
-            if not any(x==e for x in confirmed): raise StorageError('No se pudo verificar la escritura. Actualiza la vista.')
-            return e
+                status=getattr(getattr(exc,'response',None),'status_code',None) or getattr(exc,'code',None)
+                if status in (401,403): msg='Google rechazó la escritura. Revisa los permisos de edición de la cuenta de servicio.'
+                elif status==429: msg='Google limitó temporalmente la escritura. Actualiza el registro antes de intentar de nuevo.'
+                else: msg='No se confirmó el guardado. Actualiza el registro antes de intentar de nuevo.'
+                raise StorageError(f'{msg} Referencia {ref}. No se reenvió automáticamente.') from exc
+            try:
+                confirmed=self.events(); replay(confirmed)
+                if any(x==e for x in confirmed): return e
+            except StorageError as exc:
+                raise StorageError(f'Google respondió al guardado, pero no se pudo verificar el registro. Actualiza la vista. Referencia {ref}.') from exc
+            raise StorageError(f'No aparece el cambio en el diario. Actualiza la vista. Referencia {ref}.')
 
 class Service:
     def __init__(self,store,user): self.store=store; self.user=user
@@ -1186,12 +1211,29 @@ _Service14_prev=Service
 class Service(_Service14_prev):
     def archive14(self,key,expected,kind,why):
         if self.user['role']!='admin' or kind not in ('LOT_ARCHIVE14','PROCESS_ARCHIVE14'):raise RuleError('Solo administración puede retirar registros.')
+        why=clean(why,'Motivo',500)
+        live='lots' if kind=='LOT_ARCHIVE14' else 'processes'
+        archived='archived_lots14' if kind=='LOT_ARCHIVE14' else 'archived_processes14'
         def build(s):
-            obj=(s['lots'] if kind=='LOT_ARCHIVE14' else s['processes']).get(key)
-            if not obj or obj['revision']!=expected:raise RuleError('Registro desactualizado.')
+            obj=s[live].get(key)
+            if not obj:
+                if key in s.get(archived,{}):raise RuleError('Este registro ya fue retirado. Actualiza la vista; su auditoría se conserva.')
+                raise RuleError('No se encontró el registro. Actualiza la vista.')
+            if obj['revision']!=expected:raise RuleError('El registro cambió. Actualiza la vista antes de retirarlo.')
             allow(self.user,obj['farm'],'admin')
-            return event(kind,key,expected+1,self.user,obj['farm'],{'evidence':clean(why,'Motivo',500)})
-        return self.store.commit(build)
+            return event(kind,key,expected+1,self.user,obj['farm'],{'evidence':why})
+        try:return self.store.commit(build)
+        except StorageError:
+            # A confirmed retirement can be recovered from the existing journal,
+            # not by appending it again. Match actor, revision and reason.
+            try:
+                state=self.state();obj=state.get(archived,{}).get(key)
+                if obj and key not in state[live] and obj['revision']==expected+1:
+                    allow(self.user,obj['farm'],'admin')
+                    for e in reversed(state['events']):
+                        if e['entity_id']==key and e['event_type']==kind and e['revision']==expected+1 and e['actor']==self.user['login'] and json.loads(e['payload_json']).get('evidence')==why:return e
+            except (StorageError,RuleError):pass
+            raise
     def approve14(self,pid,expected,step,why):
         def build(s):
             pr=checked_process(s,pid,expected,step,self.user);identity,net=approval_ready14(s,pr,step)
@@ -1235,8 +1277,8 @@ def message14(cfg,n,recipients):
     subject=f"[BonoRepro] {n['action']} | {n['farm']} | {n['period']}"
     fields=[('Granja',n['farm']),('Periodo',n['period']),('Tipo de bono',n['type']),('Lotes',', '.join(n['lots'])),('Actividad',n['activity'] or n['action']),('Siguiente actividad al registrar el aviso',n['next']),('Fecha de registro',n['created']),('Responsable',ROLES[n['role']]),('Fecha prevista',n['due'] or '—'),('Expediente',n['pid'])]
     body='\n'.join(f'{k}: {v}' for k,v in fields)
-    rows=''.join(f'<tr><td style="padding:8px;color:#526b80">{h(k)}</td><td style="padding:8px;color:#17354e;font-weight:600">{h(v)}</td></tr>' for k,v in fields)
-    rich=f'<div style="font-family:Arial,sans-serif;max-width:640px;margin:auto;color:#17354e"><div style="background:#094780;color:white;padding:20px;border-bottom:4px solid #ed701b"><b style="font-size:24px">BonoRepro</b><br>Control de Gestión</div><div style="padding:20px;background:#f5f7fa"><h2 style="color:#094780">{h(n["action"])}</h2><p>Consulta el expediente para verificar su estado actual. Este aviso refleja la situación al registrar la actividad.</p><table style="width:100%;background:white;border-collapse:collapse">{rows}</table>{f"<p><a style=\"background:#094780;color:white;padding:12px;display:inline-block;text-decoration:none\" href=\"{h(url,quote=True)}\">Ingresar a BonoRepro</a></p>" if url else ""}<p style="font-size:12px;color:#526b80">Gerencia de Planeamiento Estratégico · Grupo Don Pollo</p></div></div>'
+    rows=''.join(f'<tr><td style="padding:9px 12px;border-bottom:1px solid #e0e9f0;text-align:left;vertical-align:top;word-break:break-word;overflow-wrap:anywhere"><div style="color:#526b80;font-size:12px;line-height:1.4">{h(k)}</div><div style="color:#17354e;font-size:15px;font-weight:600;line-height:1.45">{h(v)}</div></td></tr>' for k,v in fields)
+    rich=f'<div style="font-family:Arial,sans-serif;width:100%;max-width:640px;margin:0 auto;color:#17354e;text-align:left;box-sizing:border-box"><div style="background:#094780;color:white;padding:20px;border-bottom:4px solid #ed701b"><b style="font-size:24px">BonoRepro</b><br>Control de Gestión</div><div style="padding:20px;background:#f5f7fa"><h2 style="color:#094780">{h(n["action"])}</h2><p>Consulta el expediente para verificar su estado actual. Este aviso refleja la situación al registrar la actividad.</p><table style="width:100%;table-layout:fixed;background:white;border-collapse:collapse">{rows}</table>{f"<p><a style=\"background:#094780;color:white;padding:12px;display:inline-block;text-decoration:none\" href=\"{h(url,quote=True)}\">Ingresar a BonoRepro</a></p>" if url else ""}<p style="font-size:12px;color:#526b80">Gerencia de Planeamiento Estratégico · Grupo Don Pollo</p></div></div>'
     msg=EmailMessage();msg['Subject']=subject;msg['From']=sender;msg['To']=', '.join(recipients);msg['Message-ID']=f'<bonorepro-{n["id"]}@{sender.split("@")[1]}>';msg.set_content(body+(f'\n\n{url}' if url else ''));msg.add_alternative(rich,subtype='html');return msg,rich
 
 def send14(cfg,n,recipients):
@@ -1277,7 +1319,7 @@ elif __name__ == "__main__":
     from pathlib import Path
     import streamlit as st
 
-    st.set_page_config(page_title='BonoRepro | Don Pollo',page_icon='💠',layout='wide',initial_sidebar_state='expanded')
+    st.set_page_config(page_title='BonoRepro | Don Pollo',page_icon='💠',layout='wide',initial_sidebar_state='auto')
     st.markdown('''<style>
     :root{--blue:#094780;--navy:#07345e;--orange:#ed701b;--ink:#17354e;--muted:#526b80;--line:#dbe5ee;--soft:#f1f5f9;--green:#16845d;--red:#b73943;--white:#fff}
     [data-testid="stAppViewContainer"],[data-testid="stMain"]{background:#edf2f6;color:var(--ink);color-scheme:light}
@@ -1285,8 +1327,8 @@ elif __name__ == "__main__":
     [data-testid="stHeader"] button,[data-testid="stHeader"] a{color:#fff!important}
     [data-testid="stMainBlockContainer"]{max-width:1680px;padding:3.8rem clamp(1rem,2.3vw,2.8rem) 1.5rem!important}
     [data-testid="stSidebar"]{background:#fff;border-right:1px solid var(--line);color:var(--ink);color-scheme:light}
-    [data-testid="stSidebar"] [data-testid="stSidebarUserContent"]{padding-top:2rem}
-    [data-testid="stSidebar"] .stButton button{border:0;border-radius:8px;justify-content:flex-start;text-align:left;color:var(--ink);background:transparent;min-height:2.55rem;padding:.6rem .8rem;box-shadow:none}
+    [data-testid="stSidebar"] [data-testid="stSidebarUserContent"]{padding-top:.35rem}
+    [data-testid="stSidebar"] .stButton button{border:0;border-radius:8px;justify-content:flex-start;text-align:left;color:var(--ink);background:transparent;min-height:2.7rem;padding:.7rem 1rem;box-shadow:none;gap:.65rem}[data-testid="stSidebar"] .stButton button [data-testid="stMarkdownContainer"],[data-testid="stSidebar"] .stButton button p{width:100%!important;text-align:left!important;justify-content:flex-start!important;line-height:1.25!important}[data-testid="stSidebar"] .element-container{margin-bottom:.14rem}
     [data-testid="stSidebar"] .stButton button[kind="primary"]{background:var(--blue);color:white;box-shadow:inset 3px 0 var(--orange),0 4px 12px #09478022}
     [data-testid="stSidebar"] .stButton button:hover{background:#eaf1f8;color:var(--blue)}
     [data-testid="stSidebar"] .stButton button[kind="primary"]:hover{background:var(--navy);color:white}
@@ -1343,12 +1385,76 @@ elif __name__ == "__main__":
     .st-key-rt_galpon_grid .stButton button [data-testid="stMarkdownContainer"]{text-align:center!important;overflow:hidden}
     .stats-strip{margin:6px 0 10px}.mini-stat{padding:9px 12px}.mini-stat .value{font-size:1.5rem}.selection-name{color:var(--blue);font-size:1.1rem;font-weight:720;margin:2px 0 8px}
     @media(max-width:700px){.st-key-rt_galpon_grid [data-testid="stColumn"]{flex:1 1 calc(50% - 10px)!important;width:calc(50% - 10px)!important}.stats-strip{grid-template-columns:repeat(3,minmax(0,1fr))!important}.mini-stat{padding:7px}.mini-stat .label{font-size:.67rem}.timeline-card .tile .day{font-size:.66rem}.timeline-card .tile b{font-size:.83rem}.timeline-card .tile small{font-size:.69rem}}
+
+    .guide{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:10px 0 16px;box-shadow:0 2px 8px #153b6009}.guide h4{margin:0 0 6px;color:var(--blue);font-size:1rem}.guide p{margin:0 0 10px;color:var(--muted);font-size:.84rem}.guide ol{margin:0;padding-left:1.15rem}.guide li{margin:.3rem 0;color:var(--ink);font-size:.84rem}.guide .tip{margin-top:10px;padding:8px 10px;background:#f8fbfe;border-left:3px solid var(--orange);border-radius:8px;color:var(--muted);font-size:.8rem}
+
+    /* V1.4.2: sistema de diseño responsive, aplicado a todos los módulos. */
+    [data-testid="stSidebar"] [data-testid="stSidebarHeader"]{padding:.3rem .65rem 0!important;min-height:32px!important;height:auto!important}
+    [data-testid="stSidebar"] [data-testid="stSidebarUserContent"]{padding:.15rem 1rem .85rem!important}
+    [data-testid="stSidebar"] [data-testid="stSidebarContent"]{padding-top:0!important}
+    [data-testid="stSidebar"] .brand{margin:0 0 10px;align-items:center}
+    [data-testid="stSidebar"] .stButton button{display:flex!important;justify-content:flex-start!important;align-items:center!important;gap:10px!important;text-align:left!important;padding:9px 12px!important;min-height:44px!important;white-space:normal!important}
+    [data-testid="stSidebar"] .stButton button>div{display:flex!important;flex:1 1 auto!important;justify-content:flex-start!important;align-items:center!important;text-align:left!important;min-width:0!important;gap:9px!important}
+    [data-testid="stSidebar"] .stButton button [data-testid="stMarkdownContainer"], [data-testid="stSidebar"] .stButton button p{flex:1 1 auto!important;width:100%!important;min-width:0!important;text-align:left!important;justify-content:flex-start!important;margin:0!important}
+    [data-testid="stSidebar"] .stButton button :is([data-testid="stIconMaterial"],span.material-symbols-rounded){flex:0 0 22px!important;width:22px!important;min-width:22px!important;text-align:center!important;margin:0!important}
+    [data-testid="stSidebar"] [data-testid="stVerticalBlock"]{gap:.32rem!important}
+    [data-testid="stMain"] :is([data-testid="stVerticalBlock"],[data-testid="stHorizontalBlock"],[data-testid="stColumn"],[data-testid="stElementContainer"],.element-container){min-width:0!important;max-width:100%!important;box-sizing:border-box}
+    [data-testid="stMain"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{min-width:0!important}
+    [data-testid="stMain"] :is(h1,h2,h3,p,small,.k-label,.k-note,.tile-main,.guide,.empty,.notice){overflow-wrap:anywhere}
+    [data-testid="stMain"] :is([data-testid="stAlert"],[data-testid="stNotification"], [data-testid="stToast"]){width:100%!important;max-width:100%!important;box-sizing:border-box;margin:4px 0!important;text-align:left!important}
+    :is([data-testid="stAlert"],[data-testid="stNotification"],[data-testid="stToast"]) [role="alert"]{display:flex!important;align-items:flex-start!important;text-align:left!important;gap:10px!important;border-radius:9px!important;padding:12px 14px!important;overflow-wrap:anywhere!important;min-width:0!important}
+    :is([data-testid="stAlert"],[data-testid="stNotification"],[data-testid="stToast"]) :is([data-testid="stMarkdownContainer"],p){text-align:left!important;white-space:normal!important;overflow-wrap:anywhere!important;min-width:0!important;margin-block:0!important;line-height:1.45!important}
+    [data-testid="stMain"] :is([data-testid="stDataFrame"],[data-testid="stTable"]){max-width:100%!important;min-width:0!important}
+    [data-testid="stMain"] [data-testid="stTable"]{overflow-x:auto!important}
+    [data-testid="stMain"] [data-testid="stMetricValue"]{white-space:normal!important;overflow-wrap:anywhere!important;font-size:clamp(1.15rem,2.5vw,1.8rem)!important}
+    [data-testid="stMain"] [data-testid="stMetricLabel"]{white-space:normal!important}
+    [data-testid="stMain"] [data-testid="stTabs"] [role="tablist"]{max-width:100%!important;overflow-x:auto!important;flex-wrap:nowrap!important;scrollbar-width:thin}
+    [data-testid="stMain"] [data-testid="stTabs"] [role="tab"]{flex:0 0 auto!important;white-space:nowrap!important;min-height:44px!important}
+    .kpi>div:last-child{min-width:0}.kpi .k-num{overflow-wrap:anywhere}
+    @media(max-width:900px){
+      [data-testid="stMainBlockContainer"]{padding:3.25rem 1rem 1.25rem!important;max-width:100%!important}
+      [data-testid="stMain"] [data-testid="stHorizontalBlock"]{flex-wrap:wrap!important;gap:10px!important;align-items:stretch!important}
+      [data-testid="stMain"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{flex:1 1 100%!important;width:100%!important;max-width:100%!important}
+      /* Only rows composed exclusively of KPI cards keep two columns. */
+      [data-testid="stMain"] [class*="st-key-rt_kpis_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{flex:1 1 calc(50% - 6px)!important;width:calc(50% - 6px)!important;max-width:calc(50% - 6px)!important}
+      [data-testid="stMain"] :is(.stButton,.stFormSubmitButton,.stDownloadButton) button{width:100%!important;min-height:46px!important;padding:10px 12px!important;font-size:.92rem!important}
+      [data-testid="stMain"] :is(.stButton,.stFormSubmitButton,.stDownloadButton){width:100%!important;margin-block:4px!important}
+      [data-testid="stMain"] :is([data-testid="stTextInput"],[data-testid="stTextArea"],[data-testid="stNumberInput"],[data-testid="stSelectbox"],[data-testid="stMultiSelect"],[data-testid="stFileUploader"],[data-testid="stRadio"]){width:100%!important;min-width:0!important;max-width:100%!important}
+      [data-testid="stMain"] :is(input,textarea,[role="combobox"]){font-size:16px!important}
+      [data-testid="stMain"] [data-baseweb="select"]>div{min-height:44px!important;flex-wrap:wrap!important}
+      [data-testid="stMain"] [data-testid="stFileUploaderDropzone"]{flex-wrap:wrap!important;padding:12px!important;gap:8px!important}
+      [data-testid="stMain"] [data-testid="stFileUploaderDropzone"] button{width:100%!important;min-height:44px!important}
+      [data-testid="stMain"] [data-testid="stForm"],[data-testid="stExpander"] [data-testid="stExpanderDetails"]{padding:12px!important}
+      [data-testid="stMain"] [data-testid="stExpander"] details summary{padding:10px 12px!important;min-height:46px!important;white-space:normal!important}
+      [data-testid="stMain"] [role="radiogroup"]{flex-wrap:wrap!important;gap:7px!important}
+      .context{font-size:.65rem;gap:4px}.hero{padding:16px 17px!important;margin-bottom:4px}.hero h1{font-size:1.55rem!important}.hero p{font-size:.83rem}
+      .kpi{gap:8px;padding:10px;min-height:84px}.kpi-icon{width:31px;height:31px}.kpi-icon svg{width:18px;height:18px}.kpi .k-num{font-size:1.4rem}.kpi .k-label{font-size:.72rem}.kpi .k-note{font-size:.65rem}
+      .timeline-head{padding:12px}.timeline-pct{font-size:1.35rem}.timeline-card .flow{padding:6px}.timeline-card .tile{padding:9px 9px;gap:8px;align-items:center}.timeline-card .tile-main{min-width:0}.timeline-card .tile .day{flex:none;font-size:.68rem}.timeline-card .tile small{font-size:.72rem}.timeline-card .tile b{font-size:.84rem}
+      .guide{padding:12px}.footer{text-align:left;line-height:1.6;overflow-wrap:anywhere}
+    }
+    @media(max-width:360px){[data-testid="stMainBlockContainer"]{padding-inline:.65rem!important}.kpi{display:block}.kpi-icon{margin-bottom:5px}.timeline-card .tile{gap:6px}.timeline-card .tile .day{font-size:.64rem}}
+
     </style>''',unsafe_allow_html=True)
 
     def esc(v): return html.escape(str(v))
     def brand():
         st.markdown('''<div class="brand"><div class="mark"><svg viewBox="0 0 32 32" fill="none"><rect x="4" y="5" width="24" height="22" rx="5" stroke="#094780" stroke-width="2"/><path d="M9 16l5 5 9-10" stroke="#ed701b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 5v4m12-4v4" stroke="#094780" stroke-width="2" stroke-linecap="round"/></svg></div><div><strong>BonoRepro</strong><small>Pago de bonos de reproductoras</small></div></div>''',unsafe_allow_html=True)
     def hero(title,sub): st.markdown(f'<div class="hero"><span class="eyebrow">REPRODUCTORAS / GESTIÓN DE BONOS</span><h1>{esc(title)}</h1><p>{esc(sub)}</p></div>',unsafe_allow_html=True)
+    def live_manual(page,force=False):
+        if not force and not st.session_state.get('rt_live_manual', False):
+            return
+        guides={
+            'Centro de gestión':('Manual en vivo · Centro de gestión','Ubica rápidamente los expedientes que requieren atención.',['Revisa las tarjetas superiores para identificar pendientes, observados o por vencer.','Usa la bandeja de expedientes para entrar directamente al proceso que te corresponde.','Si eres administrador o control de gestión, utiliza esta vista como punto de control diario.'],'Consejo: comienza siempre por los expedientes observados o próximos al vencimiento.'),
+            'Flujo de bonos':('Manual en vivo · Flujo de bonos','Entiende en qué etapa va cada expediente.',['Filtra por periodo, granja o tipo de bono para centrarte en lo que necesitas.','Abre un expediente y revisa la línea de tiempo para saber qué actividad sigue.','Cada bloque representa una fase del proceso: preparar, validar y aprobar/pagar.'],'Consejo: si una etapa fue observada, revísala antes de continuar.'),
+            'Granjas y lotes':('Manual en vivo · Granjas y lotes','Gestiona el catálogo operativo con enfoque en lotes.',['Selecciona la granja y registra únicamente los lotes que participarán en el bono.','Si el lote fue registrado por error, un administrador puede retirarlo dejando trazabilidad.','Desde aquí puedes iniciar el expediente cuando ya tengas los lotes definidos.'],'Consejo: usa los lotes como unidad principal; los galpones son solo referencia histórica.'),
+            'Expedientes':('Manual en vivo · Expedientes','Crea y gestiona cada bono paso a paso.',['Crea el expediente eligiendo granja, tipo de bono y lotes involucrados.','Descarga y completa las plantillas de participantes, asistencia y cálculo según la etapa.','Registra la actividad únicamente cuando la información esté verificada.'],'Consejo: si te equivocas, no avances la etapa; observa o solicita devolución.'),
+            'Maestro de personal':('Manual en vivo · Maestro de personal','Carga la planilla base que servirá para validar participantes y asistencia.',['Importa el archivo habitual de Gestión Humana.','Revisa alertas por DNI, duplicados o estructura inválida antes de guardar.','Trabaja siempre con la versión más reciente del periodo correspondiente.'],'Consejo: no prepares una base especial para bonos; usa la planilla habitual y deja que BonoRepro la valide.'),
+            'Histórico y auditoría':('Manual en vivo · Histórico y auditoría','Consulta trazabilidad y exporta seguimiento.',['Usa los filtros para revisar expedientes por periodo o granja.','Descarga el reporte operativo si necesitas seguimiento gerencial.','Revisa el histórico de actividades para entender quién hizo cada cambio.'],'Consejo: esta sección es la mejor evidencia cuando necesitas sustentar una observación o retraso.'),
+            'Más herramientas':('Manual en vivo · Más herramientas','Accede al calendario, administración, notificaciones y tutoriales.',['Consulta el calendario para recordar el orden del proceso.','Si eres administrador, revisa notificaciones y registros retirados.','Usa la pestaña Manual en vivo para capacitar a nuevos usuarios.'],'Consejo: activa o desactiva este manual desde el menú lateral cuando ya domines la aplicación.')
+        }
+        title,desc,steps,tip=guides.get(page,('Manual en vivo','Guía rápida de uso.',[],''))
+        items=''.join(f'<li>{esc(s)}</li>' for s in steps)
+        st.markdown(f'<div class="guide"><h4>{esc(title)}</h4><p>{esc(desc)}</p><ol>{items}</ol><div class="tip">{esc(tip)}</div></div>',unsafe_allow_html=True)
 
     DEMO=os.getenv('REPROTRACK_DEMO','').strip()=='1'
     @st.cache_resource(show_spinner=False)
@@ -1438,9 +1544,11 @@ elif __name__ == "__main__":
         for p in NAV:
             if st.button(p,icon=':material/'+nav_icons[p]+':',key='nav_'+p,use_container_width=True,type='primary' if st.session_state.rt_nav==p else 'secondary'):
                 st.session_state.rt_nav=p;st.rerun()
-        st.divider();st.markdown('**'+esc(u['name'])+'**');st.caption(ROLES[u['role']]+' · '+u['farm'])
+        st.divider()
+        st.checkbox('Mostrar manual en vivo',key='rt_live_manual',help='Activa guías breves y didácticas dentro de cada módulo.')
+        st.markdown('**'+esc(u['name'])+'**')
+        st.caption(ROLES[u['role']]+' · '+u['farm'])
         if not DEMO and st.button('Cerrar sesión',use_container_width=True):clear_session();st.rerun()
-        st.caption('Gerencia de Planeamiento Estratégico')
 
     st.markdown(f'<div class="context"><span>GRUPO DON POLLO &nbsp; / &nbsp; REPRODUCTORAS</span><span>{"ENTORNO DE PRÁCTICA" if DEMO else ""} {now():%d/%m/%Y}</span></div>',unsafe_allow_html=True)
     if st.session_state.get('rt_flash'):st.success(st.session_state.pop('rt_flash'))
@@ -1449,7 +1557,10 @@ elif __name__ == "__main__":
     def perform(fn,message):
         try: e=fn()
         except (RuleError,StorageError) as ex:st.error(str(ex));return
-        except Exception:st.error('Operación no confirmada. Actualiza la vista y revisa antes de volver a intentar.');return
+        except Exception as ex:
+            ref=uuid.uuid4().hex[:8]
+            logging.getLogger('bonorepro').error('Operación no confirmada %s (%s)',ref,type(ex).__name__)
+            st.error(f'No se pudo completar la operación. Actualiza la información antes de repetir. Referencia: {ref}.');return
         if isinstance(e,dict) and not DEMO:
             try:
                 cfg=email_config14(); n=svc.state().get('notices14',{}).get(e.get('event_id'))
@@ -1528,11 +1639,13 @@ elif __name__ == "__main__":
 
     def show_personal():
         hero('Maestro de personal','Carga la planilla habitual de Gestión Humana · sin formatos adicionales.')
+        live_manual(nav)
         if not personal_enabled():st.warning('Almacenamiento de datos personales deshabilitado. El administrador debe verificar permisos del libro privado y activar REPROTRACK_PERSONAL_DATA_ENABLED en Secrets.');return
         if u['role'] not in PERSONAL_ROLES or u['farm']!='Todas':st.info('Solo Gestión Humana, Coordinación y administración global pueden consultar este maestro.');return
         payrolls=state.get('payrolls',{});periods=sorted(payrolls,reverse=True)
-        for col,values in zip(st.columns(3),[('Periodos disponibles',len(periods),'Histórico de planillas','folder','#094780','#e6f0fa'),('Personal del último periodo',len(payrolls[periods[0]][-1]['rows']) if periods else 0,'Trabajadores identificados','list','#16845d','#e3f5eb'),('Versiones guardadas',sum(len(v) for v in payrolls.values()),'Cambios con trazabilidad','clock','#bd560c','#fff0e3')]):
-            with col:kpi(*values)
+        with st.container(key='rt_kpis_1645'):
+            for col,values in zip(st.columns(3),[('Periodos disponibles',len(periods),'Histórico de planillas','folder','#094780','#e6f0fa'),('Personal del último periodo',len(payrolls[periods[0]][-1]['rows']) if periods else 0,'Trabajadores identificados','list','#16845d','#e3f5eb'),('Versiones guardadas',sum(len(v) for v in payrolls.values()),'Cambios con trazabilidad','clock','#bd560c','#fff0e3')]):
+                with col:kpi(*values)
         with st.container(border=True):
             st.subheader('Actualizar planilla mensual');st.caption('Pestaña BD. Se importan exclusivamente personas vinculadas a Reproductoras por área o sección. No se guardan las demás columnas ni el Excel original.')
             upload=st.file_uploader('Planilla de Gestión Humana (.xlsx)',type=['xlsx'],key='master_upload')
@@ -1684,9 +1797,11 @@ elif __name__ == "__main__":
     nav=st.session_state.rt_nav
     if nav=='Centro de gestión':
         hero('Centro de gestión','Organiza el mes, consulta los pendientes y continúa el trabajo desde un solo lugar.')
+        live_manual(nav)
         ps=filter_processes('home');open_ps=[p for p in ps if p['status']=='En gestión']; late=[p for p in open_ps if date_today()>due(p['period'],len(p['done']))];paid=[p for p in ps if p['status']=='Pagado registrado']
-        for col,values in zip(st.columns(4),[('Expedientes',len(ps),'En la selección','folder','#094780','#e6f0fa'),('En gestión',len(open_ps),'Por completar','clock','#bd560c','#fff0e3'),('Vencidos',len(late),'Requieren atención','alert','#b73943','#fdebed'),('Pagos registrados',len(paid),'Constancias registradas','check','#16845d','#e3f5eb')]):
-            with col:kpi(*values)
+        with st.container(key='rt_kpis_1800'):
+            for col,values in zip(st.columns(4),[('Expedientes',len(ps),'En la selección','folder','#094780','#e6f0fa'),('En gestión',len(open_ps),'Por completar','clock','#bd560c','#fff0e3'),('Vencidos',len(late),'Requieren atención','alert','#b73943','#fdebed'),('Pagos registrados',len(paid),'Constancias registradas','check','#16845d','#e3f5eb')]):
+                with col:kpi(*values)
         left,right=st.columns([1.55,1])
         with left:
             st.subheader('Actividades pendientes' if u['role']=='admin' else 'Mi bandeja de actividades')
@@ -1705,9 +1820,11 @@ elif __name__ == "__main__":
         create_process_ui()
     elif nav=='Flujo de bonos':
         hero('Flujo de bonos','Consulta el avance de los bonos, los responsables y las fechas de cada actividad.')
+        live_manual(nav)
         ps=filter_processes('flow',True)
-        for col,values in zip(st.columns(3),[('Expedientes',len(ps),'En la selección','folder','#094780','#e6f0fa'),('Por atender',sum(p['status']=='En gestión' for p in ps),'Actividades en curso','clock','#bd560c','#fff0e3'),('Pagos registrados',sum(p['status']=='Pagado registrado' for p in ps),'Flujo completado','check','#16845d','#e3f5eb')]):
-            with col:kpi(*values)
+        with st.container(key='rt_kpis_1822'):
+            for col,values in zip(st.columns(3),[('Expedientes',len(ps),'En la selección','folder','#094780','#e6f0fa'),('Por atender',sum(p['status']=='En gestión' for p in ps),'Actividades en curso','clock','#bd560c','#fff0e3'),('Pagos registrados',sum(p['status']=='Pagado registrado' for p in ps),'Flujo completado','check','#16845d','#e3f5eb')]):
+                with col:kpi(*values)
         create_process_ui()
         if not ps:
             empty('Todavía no hay bonos en esta selección','El calendario se mantiene visible para que conozcas el flujo antes de registrar un expediente.')
@@ -1723,11 +1840,13 @@ elif __name__ == "__main__":
                 if st.button('Continuar en expediente →',key='flow_'+p['id'],type='primary'):go(p)
     elif nav=='Granjas y lotes':
         hero('Granjas y lotes','Registra los lotes de cada granja y consulta el estado de sus bonos.')
+        live_manual(nav)
         with st.container(key='rt_farm_tabs'):
             farm=st.radio('Selecciona una granja',farms,horizontal=True,key='catalog_farm',label_visibility='collapsed')
         local=sorted([v for v in lots.values() if v['farm']==farm],key=lambda x:x['code']);fps=[p for p in processes.values() if p['farm']==farm]
-        for col,values in zip(st.columns(3),[('Lotes registrados',len(local),'De '+farm,'list','#094780','#e6f0fa'),('Bonos en gestión',sum(p['status']=='En gestión' for p in fps),'Expedientes abiertos','clock','#bd560c','#fff0e3'),('Pagos registrados',sum(p['status']=='Pagado registrado' for p in fps),'Expedientes finalizados','check','#16845d','#e3f5eb')]):
-            with col:kpi(*values)
+        with st.container(key='rt_kpis_1843'):
+            for col,values in zip(st.columns(3),[('Lotes registrados',len(local),'De '+farm,'list','#094780','#e6f0fa'),('Bonos en gestión',sum(p['status']=='En gestión' for p in fps),'Expedientes abiertos','clock','#bd560c','#fff0e3'),('Pagos registrados',sum(p['status']=='Pagado registrado' for p in fps),'Expedientes finalizados','check','#16845d','#e3f5eb')]):
+                with col:kpi(*values)
         if can_create:
             with st.expander('＋ Registrar lote',expanded=not local):
                 with st.form('lot_direct_'+farm):
@@ -1754,11 +1873,13 @@ elif __name__ == "__main__":
                     selection=st.selectbox('Lote a retirar',[v['id'] for v in eligible],format_func=lambda k:lots[k]['code'],key='archive_lot14_'+farm)
                     with st.form('archive_lot_form14_'+selection):
                         why=st.text_area('Motivo de eliminación',max_chars=500);ok=st.checkbox('Confirmo retirar este lote del registro operativo. Se conservará su auditoría.')
-                        if st.form_submit_button('Eliminar lote',use_container_width=True):
-                            if ok:perform(lambda:svc.archive14(selection,lots[selection]['revision'],'LOT_ARCHIVE14',why),'Lote retirado; historial conservado.')
+                        if st.form_submit_button('Retirar lote',type='primary',use_container_width=True):
+                            if ok:perform(lambda:svc.archive14(selection,lots[selection]['revision'],'LOT_ARCHIVE14',why),f'Lote {lots[selection]["code"]} retirado correctamente. Su historial se conserva.')
                             else:st.error('Confirma la eliminación.')
     elif nav=='Expedientes':
-        hero('Expedientes de bonos','Todo el expediente en un solo lugar: participantes, asistencia, cálculo y trazabilidad.');create_process_ui();ps=filter_processes('exp',True)
+        hero('Expedientes de bonos','Todo el expediente en un solo lugar: participantes, asistencia, cálculo y trazabilidad.')
+        live_manual(nav)
+        create_process_ui();ps=filter_processes('exp',True)
         if not ps:cards(ps)
         else:
             ids=[p['id'] for p in ps];selected=st.session_state.get('rt_selected')
@@ -1838,10 +1959,13 @@ elif __name__ == "__main__":
     elif nav=='Maestro de personal':
         show_personal()
     elif nav=='Histórico y auditoría':
-        hero('Histórico y auditoría','Consulta los expedientes de cualquier periodo y el historial de cada actividad.');ps=filter_processes('history',True)
+        hero('Histórico y auditoría','Consulta los expedientes de cualquier periodo y el historial de cada actividad.')
+        live_manual(nav)
+        ps=filter_processes('history',True)
         ids={p['id'] for p in ps};journal=[e for e in state['events'] if e['entity_id'] in ids]
-        for col,values in zip(st.columns(3),[('Expedientes',len(ps),'En la selección','folder','#094780','#e6f0fa'),('Pagos registrados',sum(p['status']=='Pagado registrado' for p in ps),'Constancias históricas','check','#16845d','#e3f5eb'),('Actividades registradas',sum(len(p['done']) for p in ps),'Avance vigente','clock','#bd560c','#fff0e3')]):
-            with col:kpi(*values)
+        with st.container(key='rt_kpis_1961'):
+            for col,values in zip(st.columns(3),[('Expedientes',len(ps),'En la selección','folder','#094780','#e6f0fa'),('Pagos registrados',sum(p['status']=='Pagado registrado' for p in ps),'Constancias históricas','check','#16845d','#e3f5eb'),('Actividades registradas',sum(len(p['done']) for p in ps),'Avance vigente','clock','#bd560c','#fff0e3')]):
+                with col:kpi(*values)
         rows=[{'Expediente':p['id'],'Periodo':p['period'],'Granja':p['farm'],'Tipo':p['type'],'Lotes':labels(p),'Estado':status(p),'Avance':f'{len(p["done"])}/9','Siguiente':nextstep(p)} for p in ps]
         if ps:
             st.download_button('Descargar reporte operativo Excel',operational_report(ps,lots),file_name='BonoRepro_Seguimiento_'+date_today().isoformat()+'.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='report_operativo',use_container_width=True)
@@ -1857,7 +1981,12 @@ elif __name__ == "__main__":
         else:empty('Sin historial en esta selección','Cambia los filtros para consultar otros periodos.')
     elif nav=='Más herramientas':
         hero('Más herramientas','Consulta el calendario, los permisos y la evolución de BonoRepro.')
-        t1,t2,t3,t4=st.tabs(['Calendario','Administración','Próximas versiones','Notificaciones y registros retirados'])
+        t0,t1,t2,t3,t4=st.tabs(['Manual en vivo','Calendario','Administración','Próximas versiones','Notificaciones y registros retirados'])
+        with t0:
+            live_manual(nav,force=True)
+            st.subheader('Ruta sugerida de uso')
+            st.markdown('1. **Granjas y lotes**: registra o corrige los lotes que participarán en el bono.\n2. **Expedientes**: crea el expediente y selecciona los lotes correctos.\n3. **Participantes y asistencia**: descarga las plantillas, complétalas y súbelas validadas.\n4. **Cálculo y validación**: registra el cálculo conciliado y avanza según el responsable.\n5. **Aprobación y pago**: concluye la validación, aprueba y registra el pago.')
+            st.info('Este manual es didáctico y está pensado para acompañar el uso real de la app, similar a una guía guiada dentro del sistema.')
         with t1:
             timeline();st.caption('Las actividades pueden realizarse antes del día previsto. El orden y los responsables se mantienen.')
         with t2:
@@ -1875,8 +2004,9 @@ elif __name__ == "__main__":
             else:
                 cfg=email_config14();st.caption('Modo práctica: no se envían correos.' if DEMO else ('Envíos habilitados' if cfg.get('enabled') is True else 'Envíos desactivados en Secrets. Los avisos se conservan.'))
                 ns=list(state.get('notices14',{}).values());ns.sort(key=lambda x:x['created'],reverse=True)
-                for col,values in zip(st.columns(3),[('Pendientes',sum(n['state']=='Pendiente' for n in ns),'Por gestionar','clock','#bd560c','#fff0e3'),('Aceptados',sum(n['state']=='Aceptado' for n in ns),'Por servidor de correo','check','#16845d','#e3f5eb'),('Por verificar',sum(n['state'] in ('En envío','Incierto','Rechazado') for n in ns),'Revisar antes de repetir','alert','#b73943','#fdebed')]):
-                    with col:kpi(*values)
+                with st.container(key='rt_kpis_2001'):
+                    for col,values in zip(st.columns(3),[('Pendientes',sum(n['state']=='Pendiente' for n in ns),'Por gestionar','clock','#bd560c','#fff0e3'),('Aceptados',sum(n['state']=='Aceptado' for n in ns),'Por servidor de correo','check','#16845d','#e3f5eb'),('Por verificar',sum(n['state'] in ('En envío','Incierto','Rechazado') for n in ns),'Revisar antes de repetir','alert','#b73943','#fdebed')]):
+                        with col:kpi(*values)
                 if ns:
                     st.dataframe([{'Fecha':n['created'],'Granja':n['farm'],'Aviso':n['action'],'Responsable':ROLES[n['role']],'Estado':n['state'],'Intentos':n['attempts']} for n in ns],hide_index=True,use_container_width=True)
                     active=[n for n in ns if n['state'] in ('Pendiente','En envío','Incierto','Rechazado')]
@@ -1908,4 +2038,6 @@ elif __name__ == "__main__":
                 st.markdown('**V1.4 · Notificaciones y aprobaciones**');st.caption('Avisos persistentes, validación digital por responsable y registro de decisiones.')
                 st.markdown('**V1.6 · Business Review**');st.caption('Indicadores gerenciales, históricos y análisis económico.')
             st.warning('El modelo RT13 requiere criterios vigentes confirmados. La aprobación interna no ejecuta transferencias. V1.5: consolidación y exportación de pagos aprobados.')
+
+
     st.markdown('<div class="footer">GRUPO DON POLLO · CONTROL DE GESTIÓN &nbsp; | &nbsp; Gerencia de Planeamiento Estratégico</div>',unsafe_allow_html=True)
