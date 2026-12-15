@@ -1,4 +1,7 @@
-streamlit
+streamlit>=1.40,<2
 pandas
 openpyxl
 plotly
+gspread>=6,<7
+google-auth>=2.29,<3
+tzdata>=2024.1
