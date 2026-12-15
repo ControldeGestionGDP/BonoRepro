@@ -1,4 +1,4 @@
-"""BonoRepro V1.4.3 | gestión por lote, aprobaciones y avisos corporativos.
+"""BonoRepro V1.4.4 | gestión por lote, aprobaciones y avisos corporativos.
 El diario es la única fuente de verdad. No se modifica ni borra el historial.
 """
 from __future__ import annotations
@@ -29,6 +29,20 @@ SHEETS={'RT1_Granjas':CAT_HEADER,'RT1_Registro':HEADER}
 ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
+
+VERSION144='1.4.4'
+
+def diagnostic144(exc):
+    import traceback
+    chain=[];seen=set();current=exc
+    while current is not None and id(current) not in seen and len(chain)<4:
+        seen.add(id(current));frames=traceback.extract_tb(current.__traceback__)
+        own=[f'{f.name}:{f.lineno}' for f in frames if Path(f.filename).name=='app.py']
+        info={'type':type(current).__name__,'frames':' > '.join(own[-6:]) or 'externo'}
+        code=getattr(getattr(current,'response',None),'status_code',None)
+        if isinstance(code,int):info['http']=code
+        chain.append(info);current=current.__cause__ or current.__context__
+    return ' | '.join(x['type']+' · '+x['frames']+(f" · HTTP {x['http']}" if 'http' in x else '') for x in chain)
 
 def now(): return dt.datetime.now(TZ)
 def date_today(): return now().date()
@@ -209,6 +223,7 @@ class SheetsStore:
                 status=getattr(getattr(exc,'response',None),'status_code',None) or getattr(exc,'code',None)
                 if status in (401,403): msg='Google rechazó la escritura. Revisa los permisos de edición de la cuenta de servicio.'
                 elif status==429: msg='Google limitó temporalmente la escritura. Actualiza el registro antes de intentar de nuevo.'
+                elif status==400: msg='Google rechazó el formato de escritura o el límite de la hoja. Consulta el diagnóstico de almacenamiento.'
                 else: msg='No se confirmó el guardado. Actualiza el registro antes de intentar de nuevo.'
                 raise StorageError(f'{msg} Referencia {ref}. No se reenvió automáticamente.') from exc
             try:
@@ -819,6 +834,17 @@ LEV_ROWS=(5,6,8,9,10,11,12,13,14,15,16,17,18,19,20,22,23,24,25,26,27,28,31,32,33
 PROD_ROWS=(10,11,12,13,15,16,18,20,21,24,25,26,27,28,29,30,31,33,34,35,36,37,38,39,40,41,44,45,46,47,48,49,51,53,54,56,58)
 PROD_PARAMS=('J5','K5','L5','M5','N5','J6','K6','L6','M6','N6')
 
+# Diccionario de campos de las hojas operativas (H de Levante, I de Producción).
+LEV_FIELDS144={5:'Inicio de levante',6:'Fin de levante',8:'Código de lote',9:'Elegibilidad (0/1)',10:'Validación',11:'Fecha fin levante',12:'Genética',13:'Hembras · edad al entregar a producción',14:'Hembras · uniformidad',15:'Hembras · aves entregadas a producción',16:'Hembras · población inicial',17:'Hembras · % cumplimiento aves entregadas',18:'Hembras · peso real',19:'Hembras · peso STD',20:'Hembras · % desviación peso',22:'Machos · edad al entregar a producción',23:'Machos · uniformidad',24:'Machos · aves entregadas a producción',25:'Machos · población inicial',26:'Machos · peso real',27:'Machos · peso STD',28:'Machos · % desviación peso',31:'S/ uniformidad hembras',32:'S/ cumplimiento aves entregadas',33:'S/ cumplimiento peso hembras',34:'S/ uniformidad machos',35:'S/ cumplimiento peso machos',37:'Total productividad levante',39:'Bonos recibidos',42:'Bono a pagar',44:'Estado de pago'}
+PROD_FIELDS144={10:'Inicio producción',11:'Inicio evaluación',12:'Fin / corte evaluación',13:'Cierre',15:'Código de lote',16:'Pago primer bono · aplica',18:'Pago segundo bono · aplica',20:'Estado lote',21:'Genética',24:'Primera etapa · edad evaluada',25:'Primera etapa · validación',26:'Primera etapa · huevos producidos',27:'Primera etapa · población inicial',28:'Primera etapa · huevos producidos / AA',29:'Primera etapa · huevos según STD',30:'Primera etapa · % cumplimiento Hprod / STD',31:'Primera etapa · % huevos bomba',33:'Segunda etapa · edad evaluada',34:'Segunda etapa · validación',35:'Segunda etapa · huevos producidos',36:'Segunda etapa · población inicial',37:'Segunda etapa · huevos producidos / AA',38:'Segunda etapa · huevos según STD',39:'Segunda etapa · % cumplimiento Hprod / STD',40:'Segunda etapa · % huevos bomba',41:'Edad cierre (semana)',44:'Primera etapa · S/ productividad',45:'Primera etapa · S/ sanidad',46:'Total primer bono',47:'Segunda etapa · S/ productividad',48:'Segunda etapa · S/ sanidad',49:'Total segundo bono',51:'Bonos pagados',53:'Total bono producción (saldo)',54:'Total acumulado (fila 54)',56:'Estado de pago primer bono',58:'Estado de pago segundo bono'}
+PARAM_FIELDS144={'K3':'Uniformidad mínima hembras','L3':'Uniformidad mínima machos','J5':'Edad objetivo primera etapa','K5':'STD COBB primera etapa','L5':'STD ROSS primera etapa','M5':'Máximo productividad primera etapa','N5':'Cumplimiento mínimo primera etapa','J6':'Edad objetivo segunda etapa','K6':'STD COBB segunda etapa','L6':'STD ROSS segunda etapa','M6':'Máximo productividad segunda etapa','N6':'Cumplimiento mínimo segunda etapa'}
+
+def fields144(typ):return LEV_FIELDS144 if typ==TYPES[0] else PROD_FIELDS144
+
+def field_rows144(typ,record,calc=None):
+    calc=calc or {};labels=fields144(typ);formulas=record.get('formulas',{});values=record['values'];column=record.get('column','')
+    return [{'Campo':label,'Celda':column+str(r),'Valor Excel':values.get(str(r)),'Recalculado':calc.get(str(r)),'Fórmula original (texto)':formulas.get(str(r),'')} for r,label in labels.items()]
+
 def scalar13(v):
     if isinstance(v,(dt.datetime,dt.date,dt.time)):return v.isoformat()
     if v is None:return None
@@ -873,13 +899,23 @@ def source13(blob,typ,codes):
             if code not in result:continue
             x={str(r):scalar13(grid[r-1][i]) for r in rs};col=get_column_letter(i+1)
             result[code].append({'column':col,'values':x})
-        pay=w['4_Pago Levante' if lev else '4_Pago Produccion'];pg=list(pay.iter_rows(min_row=1,max_row=8,max_col=min(pay.max_column or 1500,2500),values_only=True));paycols={c:[] for c in result}
+        # Source formula strings are audit metadata only, never evaluated or written as formulas.
+        selected_cols={c['column']:c for candidates in result.values() for c in candidates}
+        if selected_cols:
+            fw=load_workbook(io.BytesIO(blob),read_only=True,data_only=False,keep_links=False)
+            try:
+                fgrid=list(fw[sheet].iter_rows(min_row=1,max_row=maxrow,max_col=limit))
+                for column,candidate in selected_cols.items():
+                    index=column_index_from_string(column)-1
+                    candidate['formulas']={str(r):str(fgrid[r-1][index].value) for r in rs if fgrid[r-1][index].data_type=='f' and isinstance(fgrid[r-1][index].value,str)}
+            finally:fw.close()
+        pay=w['4_Pago Levante' if lev else '4_Pago Produccion'];pg=list(pay.iter_rows(min_row=1,max_row=9,max_col=min(pay.max_column or 1500,2500),values_only=True));paycols={c:[] for c in result}
         for i,v in enumerate(pg[3]):
             if v is None:continue
             try:code=normalize_lot(v if not isinstance(v,float) or not v.is_integer() else int(v))
             except RuleError:continue
             if code not in paycols or norm(pg[4][i]) not in ('ROSS','COBB'):continue
-            paycols[code].append({'column':get_column_letter(i+1),'genetic':norm(pg[4][i]),'base':scalar13(pg[5][i]),'first':scalar13(pg[6][i]),'second':scalar13(pg[7][i]) if not lev else None})
+            paycols[code].append({'column':get_column_letter(i+1),'genetic':norm(pg[4][i]),'base':scalar13(pg[5][i]),'first':scalar13(pg[6][i]),'second':scalar13(pg[7][i]) if not lev else None,'total_excel':scalar13(pg[7 if lev else 8][i])})
         return {'params':params,'candidates':result,'payments':paycols,'digest':hashlib.sha256(blob).hexdigest(),'sheet':sheet}
     finally:w.close()
 
@@ -918,7 +954,7 @@ def calculate13(s,pr,records):
             if typ==TYPES[2] and norm(payment['first']) not in ('PAGADO','NO APLICA','NO APLICA PAGO'):diffs.append('Primera etapa no cerrada en hoja 4_Pago')
         # Una segunda etapa requiere evidencia explícita del pago anterior, no inferirlo de fila 51.
         if typ==TYPES[2] and norm(x['56']) not in ('PAGADO','NO APLICA','NO APLICA PAGO'):diffs.append('Primera etapa sin cierre acreditado')
-        lookup[r['lot']]=(gen,base);lotrows.append({'lot':r['lot'],'code':lot['code'],'genetic':gen,'column':r['column'],'base':base,'status':status,'diffs':diffs,'values':x,'calc':calc,'payment':payment,'source':r.get('source',''),'digest':r.get('digest','')})
+        lookup[r['lot']]=(gen,base);lotrows.append({'lot':r['lot'],'code':lot['code'],'genetic':gen,'column':r['column'],'base':base,'status':status,'diffs':diffs,'values':x,'calc':calc,'payment':payment,'source':r.get('source',''),'digest':r.get('digest',''),'formulas':r.get('formulas',{}),'params':r['params']})
     # Una persona por lote: sumar participaciones antiguas por galpón ANTES de aplicar factor.
     parts={}
     for row in pr['participants']['rows']:
@@ -1087,10 +1123,15 @@ def export_calc13(pr,calc):
         n=d.max_row+1;d.append([r['dni'],r['name'],r['code'],r['role'],r['base'],r['pct']/100,r['factor'],r['faltas'],r['af'],f'=E{n}*F{n}*G{n}',f'=J{n}*I{n}'])
         for j in (6,7,9):d.cell(n,j).number_format='0.00%'
     l=w.create_sheet('Conciliación por lote');l.append(['LOTE','GENETICA','COLUMNA ORIGEN','BASE','ESTADO','OBSERVACIONES','ARCHIVO','SHA256','COLUMNA PAGO'])
-    v=w.create_sheet('Variables originales');v.append(['LOTE','FILA EXCEL','VALOR ORIGINAL','RECALCULADO'])
+    v=w.create_sheet('Variables originales');v.append(['LOTE','FILA EXCEL','VALOR ORIGINAL','RECALCULADO','CAMPO','CELDA','FORMULA ORIGINAL (TEXTO)'])
+    par=w.create_sheet('Parámetros y pago');par.append(['LOTE','CELDA / REFERENCIA','CAMPO','VALOR ORIGINAL'])
     for r in calc['lots']:
         l.append([r['code'],r['genetic'],r['column'],r['base'],r['status'],', '.join(r['diffs']),r['source'],r['digest'],(r['payment'] or {}).get('column','')]);
-        for k,x in r['values'].items():v.append([r['code'],k,x,r['calc'].get(k)])
+        for field in field_rows144(pr['type'],r,r['calc']):
+            v.append([r['code'],field['Celda'][len(r['column']):],field['Valor Excel'],field['Recalculado'],field['Campo'],field['Celda'],field['Fórmula original (texto)']])
+        for k,x in r.get('params',{}).items():par.append([r['code'],k,PARAM_FIELDS144.get(k,k),x])
+        for k,label in [('column','Columna pago'),('genetic','Genética pago'),('base','Monto base hoja de pago'),('first','Estado pago / primera etapa'),('second','Estado pago segunda etapa'),('total_excel','TOTAL hoja de pago (original)')]:
+            par.append([r['code'],'4_Pago',label,(r.get('payment') or {}).get(k)])
     m=w.create_sheet('Matriz por lote');codes=[r['code'] for r in calc['lots']];m.append(['DNI','NOMBRE',*[f'S/ Lote {c}' for c in codes],'TOTAL S/'])
     for r in calc['totals']:
         n=m.max_row+1;cells=[]
@@ -1099,6 +1140,18 @@ def export_calc13(pr,calc):
             cells.append('='+ '+'.join(f"'Distribución'!K{j}" for j in refs) if refs else 0)
         m.append([r['dni'],r['name'],*cells,f'=ROUND(SUM(C{n}:{get_column_letter(2+len(codes))}{n}),2)'])
         for j in range(3,m.max_column+1):m.cell(n,j).number_format='#,##0.00'
+    criteria=w.create_sheet('Criterios operativos');criteria.append(['CRITERIO','TRAMO / CARGO','GENÉTICA','VALOR / FACTOR','REFERENCIA'])
+    for x,y in UNIF13:
+        criteria.append(['Uniformidad hembras',x,'Todas',float(Decimal(str(y))*3),'CRITERIOS · I23:J26']);criteria.append(['Uniformidad machos',x,'Todas',float(Decimal(str(y))*2),'CRITERIOS · L23:M26'])
+    for x,y in [(0,0),(.96,180)]:criteria.append(['Aves entregadas hembras',x,'Todas',y,'CRITERIOS · I28:J29'])
+    for x,y in WEIGHT13:
+        criteria.append(['Desviación peso hembras',x,'Todas',float(Decimal(str(y))*Decimal('1.2')),'CRITERIOS · L31:M38']);criteria.append(['Desviación peso machos',x,'Todas',float(Decimal(str(y))*2),'CRITERIOS · N31:O38'])
+    for x,y in HEALTH13:
+        criteria.append(['Sanidad producción · etapa 1',x,'Todas',y,'CRITERIOS · C70:D74']);criteria.append(['Sanidad producción · etapa 2',x,'Todas',y,'CRITERIOS · C86:D90'])
+    for family,genetics in BONUS_FACTORS.items():
+        for gen,roles in genetics.items():
+            for role,factor in roles.items():criteria.append(['Factor por cargo · '+family,role,gen,factor,'2_Datos'])
+    for n in range(7):criteria.append(['Factor faltas',str(n) if n<6 else '6 o más','Todas',absence_factor(n),'2_Datos · AN4:AO10'])
     c=w.create_sheet('Control');c.append(['Expediente',pr['id']]);c.append(['Modelo',RT13]);c.append(['Uso','Propuesta de revisión, no autorización de pago']);c.append(['Redondeo','Se mantienen decimales por lote; total por DNI a centavos. Confirmar criterio de planilla.'])
     for sh in w:
         sh.freeze_panes='C2';sh.auto_filter.ref=sh.dimensions
@@ -1109,6 +1162,7 @@ def export_calc13(pr,calc):
                 if isinstance(cell.value,str) and not ((sh==d and cell.column in (10,11)) or (sh==m and cell.column>=3)):cell.data_type='s'
                 if sh in (a,d,m) and cell.column==1:cell.number_format='@'
                 if (sh==a and cell.column>=3) or (sh==d and cell.column in (5,10,11)):cell.number_format='#,##0.00'
+    v.column_dimensions['E'].width=48;v.column_dimensions['G'].width=85;par.column_dimensions['C'].width=45;criteria.column_dimensions['A'].width=40;criteria.column_dimensions['B'].width=31;criteria.column_dimensions['E'].width=32
     buf=io.BytesIO();w.save(buf);return buf.getvalue()
 
 
@@ -1223,7 +1277,8 @@ class Service(_Service14_prev):
             allow(self.user,obj['farm'],'admin')
             return event(kind,key,expected+1,self.user,obj['farm'],{'evidence':why})
         try:return self.store.commit(build)
-        except StorageError:
+        except RuleError:raise
+        except Exception:
             # A confirmed retirement can be recovered from the existing journal,
             # not by appending it again. Match actor, revision and reason.
             try:
@@ -1232,7 +1287,7 @@ class Service(_Service14_prev):
                     allow(self.user,obj['farm'],'admin')
                     for e in reversed(state['events']):
                         if e['entity_id']==key and e['event_type']==kind and e['revision']==expected+1 and e['actor']==self.user['login'] and json.loads(e['payload_json']).get('evidence')==why:return e
-            except (StorageError,RuleError):pass
+            except Exception:pass
             raise
     def approve14(self,pid,expected,step,why):
         def build(s):
@@ -1624,19 +1679,21 @@ elif __name__ == "__main__":
         st.markdown(f'<div class="guide"><h4>{esc(title)}</h4><p>{esc(desc)}</p><ol>{items}</ol><div class="tip">{esc(tip)}</div></div>',unsafe_allow_html=True)
 
     DEMO=os.getenv('REPROTRACK_DEMO','').strip()=='1'
-    @st.cache_resource(show_spinner=False)
     def demo_store():
         path=Path(os.getenv('REPROTRACK_DEMO_DB',str(Path(__file__).parent/'reprotrack_demo.sqlite3'))); path.parent.mkdir(parents=True,exist_ok=True); return SQLiteStore(path)
     @st.cache_resource(show_spinner=False)
     def shared_lock(): return threading.RLock()
     @st.cache_resource(show_spinner=False)
-    def google_store():
+    def google_book144(sid, key_id):
         import gspread
         from google.oauth2.service_account import Credentials
-        cfg=dict(st.secrets['gcp_service_account']); sid=text(st.secrets['SPREADSHEET_ID'])
+        cfg=dict(st.secrets['gcp_service_account'])
         if not sid: raise RuntimeError('SPREADSHEET_ID vacío.')
         credentials=Credentials.from_service_account_info(cfg,scopes=['https://www.googleapis.com/auth/spreadsheets'])
-        return SheetsStore(gspread.authorize(credentials).open_by_key(sid),shared_lock())
+        return gspread.authorize(credentials).open_by_key(sid)
+    def google_store():
+        sid=text(st.secrets['SPREADSHEET_ID']);key_id=text(st.secrets['gcp_service_account'].get('private_key_id'))
+        return SheetsStore(google_book144(sid,key_id),shared_lock())
     @st.cache_resource(show_spinner=False)
     def login_attempts(): return threading.Lock(),{}
 
@@ -1723,11 +1780,22 @@ elif __name__ == "__main__":
         return {} if DEMO else st.secrets.get('email',{})
     def perform(fn,message,open_process=False):
         try: e=fn()
-        except (RuleError,StorageError) as ex:st.error(str(ex));return
+        except RuleError as ex:st.warning(str(ex));return
+        except StorageError as ex:
+            ref=uuid.uuid4().hex[:8];detail=diagnostic144(ex)
+            logging.getLogger('bonorepro').warning('BR %s almacenamiento %s: %s',VERSION144,ref,detail)
+            st.error(str(ex))
+            if u['role']=='admin':
+                st.caption('Diagnóstico de almacenamiento');st.code('BonoRepro '+VERSION144+' | '+ref+' | '+detail,language='text')
+            return
         except Exception as ex:
-            ref=uuid.uuid4().hex[:8]
-            logging.getLogger('bonorepro').error('Operación no confirmada %s (%s)',ref,type(ex).__name__)
-            st.error(f'No se pudo completar la operación. Actualiza la información antes de repetir. Referencia: {ref}.');return
+            ref=uuid.uuid4().hex[:8];detail=diagnostic144(ex)
+            logging.getLogger('bonorepro').error('BR %s operación %s: %s',VERSION144,ref,detail)
+            st.error(f'No se pudo confirmar la operación. Referencia: {ref}.')
+            if u['role']=='admin':
+                st.caption('Diagnóstico de la operación');st.code('BonoRepro '+VERSION144+' | '+ref+' | '+detail,language='text')
+                st.caption('Comparte esta referencia con Control de Gestión. No contiene credenciales ni datos de personal.')
+            return
         if isinstance(e,dict) and not DEMO:
             try:
                 cfg=email_config14(); n=svc.state().get('notices14',{}).get(e.get('event_id'))
@@ -1908,6 +1976,13 @@ elif __name__ == "__main__":
             st.dataframe([{'DNI':r['dni'],'Nombre':r['name'],'Lote':r['code'],'Cargo':r['role'],'Participación %':r['pct'],'Factor cargo':r['factor'],'Faltas':r['faltas'],'Factor faltas':r['af'],'Neto S/':cents13(r['net'])} for r in calc['workers']],hide_index=True,use_container_width=True)
         with st.expander('Consolidado por trabajador'):
             st.dataframe([{'DNI':r['dni'],'Nombre':r['name'],'Bruto S/':r['gross'],'Neto S/':r['net']} for r in calc['totals']],hide_index=True,use_container_width=True)
+        with st.expander('Ficha productiva completa · datos originales y fórmulas'):
+            for r in calc['lots']:
+                st.markdown('**Lote '+esc(r['code'])+' · '+esc(r['genetic'])+'**')
+                st.caption('Columna '+r['column']+' · '+str(len(fields144(p['type'])))+' campos productivos y de pago. Los valores vacíos se conservan.')
+                st.dataframe([{k:('' if v is None else str(v)) for k,v in f.items()} for f in field_rows144(p['type'],r,r['calc'])],hide_index=True,use_container_width=True)
+                st.dataframe([{'Celda':k,'Parámetro':PARAM_FIELDS144.get(k,k),'Valor':v} for k,v in r.get('params',{}).items()],hide_index=True,use_container_width=True)
+                st.caption('Origen de pago: '+str((r.get('payment') or {}).get('column','—'))+' · Total original: '+str((r.get('payment') or {}).get('total_excel','Sin dato histórico')))
         st.download_button('Descargar cálculo y conciliación (Excel)',export_calc13(p,calc),file_name=f"{p['id']}_revision_calculo.xlsx",mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='calc13_export_'+tag,use_container_width=True)
     def calculation_step13(p,key):
         st.markdown('### 1. Importar herramienta productiva')
@@ -1918,8 +1993,8 @@ elif __name__ == "__main__":
         try:
             blob=up.getvalue();digest=hashlib.sha256(blob).hexdigest();cachekey='calc13_source_'+key
             old=st.session_state.get(cachekey)
-            if not old or old['digest']!=digest:
-                old=source13(blob,p['type'],[lots[l]['code'] for l in p['lots']]);st.session_state[cachekey]=old
+            if not old or old['digest']!=digest or old.get('source_version')!=VERSION144:
+                old=source13(blob,p['type'],[lots[l]['code'] for l in p['lots']]);old['source_version']=VERSION144;st.session_state[cachekey]=old
             st.caption(old['sheet']+' · '+up.name)
             st.markdown('### 2. Verificar lotes y columnas')
             records=[]
@@ -1940,9 +2015,6 @@ elif __name__ == "__main__":
             calc=calculate13(state,p,records)
             st.markdown('### 3. Revisar propuesta económica')
             view_calc13(p,calc,'preview_'+key)
-            with st.expander('Variables y fórmulas de origen'):
-                for r in calc['lots']:
-                    st.markdown('**Lote '+esc(r['code'])+'**');st.dataframe([{'Fila Excel':k,'Origen':str(v),'Recalculado':str(r['calc'].get(k,''))} for k,v in r['values'].items()],hide_index=True,use_container_width=True)
             if calc['blocked']:return
             checkkey=hashlib.sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()[:12]
             ref=st.text_area('Referencia de revisión de criterios y pagos previos',max_chars=400,key='calc13_ref_'+key+checkkey,placeholder='Documento / versión / responsable que confirmó los criterios y los pagos anteriores')
@@ -2219,7 +2291,7 @@ elif __name__ == "__main__":
         with t2:
             if u['role']=='admin':
                 with st.container(border=True):
-                    st.subheader('Conexión y actualización');st.success('Lectura del diario completada.')
+                    st.subheader('Conexión y actualización');st.success('Lectura del diario completada.');st.caption('BonoRepro '+VERSION144)
                     if st.button('Actualizar información',type='primary'):st.rerun()
                     with st.expander('Detalles técnicos'):
                         st.write('Modo: '+('SQLite local de práctica' if DEMO else 'Google Sheets · RT1_Granjas / RT1_Registro'));st.caption('Lectura correcta; no certifica los permisos del libro ni la concurrencia distribuida.')
