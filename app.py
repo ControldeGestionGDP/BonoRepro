@@ -692,7 +692,7 @@ elif __name__ == "__main__":
     from pathlib import Path
     import streamlit as st
 
-    st.set_page_config(page_title='ReproTrack | Don Pollo',page_icon='🐔',layout='wide',initial_sidebar_state='expanded')
+    st.set_page_config(page_title='BonoRepro | Don Pollo',page_icon='💠',layout='wide',initial_sidebar_state='expanded')
     st.markdown('''<style>
     :root{--blue:#094780;--navy:#07345e;--orange:#ed701b;--ink:#17354e;--muted:#526b80;--line:#dbe5ee;--soft:#f1f5f9;--green:#16845d;--red:#b73943;--white:#fff}
     [data-testid="stAppViewContainer"],[data-testid="stMain"]{background:#edf2f6;color:var(--ink);color-scheme:light}
@@ -705,7 +705,7 @@ elif __name__ == "__main__":
     [data-testid="stSidebar"] .stButton button[kind="primary"]{background:var(--blue);color:white;box-shadow:inset 3px 0 var(--orange),0 4px 12px #09478022}
     [data-testid="stSidebar"] .stButton button:hover{background:#eaf1f8;color:var(--blue)}
     [data-testid="stSidebar"] .stButton button[kind="primary"]:hover{background:var(--navy);color:white}
-    .brand{display:flex;align-items:center;gap:10px;margin:3px 0 22px}.mark{display:grid;place-items:center;width:44px;height:44px;background:#e8f0f8;border-radius:12px;flex:none}.mark svg{width:29px;height:29px}.brand strong{font-size:1.4rem;letter-spacing:-.05em;color:var(--blue)}.brand small{display:block;font-size:.69rem;color:var(--muted);font-weight:600;line-height:1.4;letter-spacing:.01em}
+    .brand{display:flex;align-items:flex-start;justify-content:flex-start;gap:12px;margin:3px 0 22px;text-align:left}.mark{display:grid;place-items:center;width:44px;height:44px;background:#e8f0f8;border-radius:12px;flex:none}.mark svg{width:29px;height:29px}.brand strong{display:block;font-size:1.55rem;letter-spacing:-.05em;color:var(--blue);line-height:1.05;text-align:left}.brand small{display:block;font-size:.74rem;color:var(--muted);font-weight:600;line-height:1.35;letter-spacing:.01em;text-align:left;margin-top:3px}
     .context{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:.71rem;font-weight:700;color:var(--muted);padding:3px 2px;letter-spacing:.035em}
     .hero{position:relative;overflow:hidden;padding:22px 25px 23px;background:linear-gradient(112deg,#07345e 0%,#094780 64%,#22679e 100%);border-radius:11px;box-shadow:0 5px 14px #07345e19;margin:0 0 4px;color:white}
     .hero:after{content:"";position:absolute;width:210px;height:210px;right:-30px;top:-65px;border:28px solid #ffffff0c;transform:rotate(35deg);border-radius:24px;pointer-events:none}.hero>*{position:relative;z-index:1}
@@ -720,15 +720,15 @@ elif __name__ == "__main__":
     [data-testid="stDataFrame"]{border:1px solid var(--line);border-radius:9px;overflow:hidden;background:white}
     [data-testid="stTabs"] [role="tablist"]{background:#fff;border:1px solid var(--line);border-radius:9px;padding:4px;gap:5px;overflow-x:auto}[data-testid="stTabs"] [role="tab"]{padding:.5rem .9rem;color:var(--muted);font-weight:600}[data-testid="stTabs"] [aria-selected="true"]{color:var(--blue);background:#e8f1fa;border-radius:6px}[data-testid="stTabs"] [data-baseweb="tab-highlight"]{background:var(--orange)}
     .kpi{display:flex;gap:12px;align-items:center;background:white;border:1px solid var(--line);border-radius:10px;padding:14px;min-height:100px;box-shadow:0 3px 10px #17354e0b}.kpi-icon{width:42px;height:42px;display:grid;place-items:center;flex:none;border-radius:10px;background:var(--tint);color:var(--accent)}.kpi-icon svg{width:23px;height:23px}.kpi .k-label{color:var(--muted);font-size:.76rem;font-weight:600}.kpi .k-num{font-size:1.7rem;color:var(--ink);font-weight:750;line-height:1.3;letter-spacing:-.04em}.kpi .k-note{font-size:.68rem;color:var(--muted)}
-    .flow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:6px 0 12px}.phase{background:white;border:1px solid var(--line);border-radius:10px;overflow:hidden}.phase-head{background:#e9f1f9;padding:9px 12px;display:flex;align-items:center;gap:8px;font-size:.77rem;color:var(--blue);font-weight:750}.phase-num{display:grid;place-items:center;background:var(--blue);color:#fff;width:22px;height:22px;border-radius:6px;font-size:.7rem;flex:none}.tile{display:flex;align-items:flex-start;gap:10px;padding:11px 12px;border-bottom:1px solid #edf2f6;min-height:83px}.tile:last-child{border-bottom:0}.tile .node{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;background:#edf2f6;color:#637b90;font-weight:700;font-size:.75rem;flex:none}.tile.done .node{background:#dff5e9;color:#11774b}.tile.active .node{background:#fff0e2;color:#b54d05}.tile.late .node{background:#fde6e8;color:#a32634}.tile.observe .node{background:#fff1d4;color:#875600}.tile.active{background:#fff9f3;box-shadow:inset 3px 0 var(--orange)}.tile.late{background:#fff7f8;box-shadow:inset 3px 0 var(--red)}.tile.observe{background:#fffaf0}.tile-main{flex:1;min-width:0}.tile b{display:block;font-size:.79rem;color:var(--ink);line-height:1.32;margin:1px 0 4px}.tile small{display:block;color:var(--muted);font-size:.69rem;line-height:1.3}.tile .day{font-size:.68rem;color:var(--blue);font-weight:700}.tile .state{font-size:.68rem;font-weight:700;color:var(--muted);margin-top:4px}.done .state{color:#11774b}.late .state{color:#a32634}.active .state{color:#a84c0c}.observe .state{color:#875600}
-    .galpon{background:white;border:1px solid var(--line);border-radius:10px;padding:12px 13px;min-height:110px;box-shadow:0 2px 6px #143b6009;border-top:3px solid #afc2d3}.galpon.has{border-top-color:var(--blue)}.galpon.selected{border-color:var(--orange);border-top:3px solid var(--orange);background:#fffaf4}.g-top{display:flex;align-items:center;justify-content:space-between;gap:8px}.g-icon{color:var(--blue);width:31px;height:31px;background:#edf3f9;display:grid;place-items:center;border-radius:8px}.g-icon svg{width:20px;height:20px}.galpon b{font-size:1.16rem;color:var(--blue);letter-spacing:-.04em}.galpon .g-label{font-size:.65rem;color:var(--muted);font-weight:700;letter-spacing:.07em}.galpon p{font-size:.75rem;color:var(--ink);margin:9px 0 2px;overflow-wrap:anywhere}.galpon small{font-size:.69rem;color:var(--muted)}.pill{display:inline-block;font-size:.66rem;font-weight:700;border-radius:5px;padding:3px 7px;background:#edf2f6;color:#526b80}.pill.has{background:#e2effa;color:var(--blue)}
+    .timeline-card{background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 2px 8px #17354e0a;margin-top:6px}.timeline-head{padding:14px 16px 10px;background:#f7fafc}.timeline-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}.timeline-title{font-size:1rem;font-weight:760;color:var(--blue)}.timeline-sub{font-size:.75rem;color:var(--muted);margin-top:2px}.timeline-pct{font-size:1.6rem;font-weight:760;color:var(--blue)}.timeline-progress{height:6px;background:#e4edf5;border-radius:999px;overflow:hidden;margin-top:12px}.timeline-progress>span{display:block;height:100%;background:linear-gradient(90deg,var(--orange),#f19346);border-radius:999px}.flow{display:block;padding:10px}.phase{background:#f6f9fc;border:1px solid #e7eff6;border-radius:10px;overflow:hidden;margin-bottom:12px}.phase:last-child{margin-bottom:0}.phase-head{background:#eaf1f8;padding:10px 14px;font-size:.9rem;color:var(--blue);font-weight:760}.tile{display:flex;align-items:flex-start;gap:12px;padding:13px 14px;border-bottom:1px solid #edf2f6;background:#fff;min-height:76px}.tile:last-child{border-bottom:0}.tile .node{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;background:#d9e2ea;color:#7a8e9f;font-weight:700;font-size:.72rem;flex:none;margin-top:3px}.tile.done .node{background:#1f9d63;color:#fff}.tile.active .node,.tile.observe .node{background:#fff;color:#ed701b;border:2px solid #ed701b}.tile.late .node{background:#fff;color:#b73943;border:2px solid #b73943}.tile.active{background:#fff8f0}.tile.observe{background:#fffaf0}.tile.late{background:#fff7f8}.tile-main{flex:1;min-width:0}.tile b{display:block;font-size:.95rem;color:var(--ink);line-height:1.3;margin:0 0 3px}.tile small{display:block;color:var(--muted);font-size:.76rem;line-height:1.3}.tile .day{font-size:.8rem;color:#60788f;font-weight:700;white-space:nowrap;margin-left:auto;padding-left:8px}.tile .state{display:none}
+    .farm-tabs{display:flex;gap:18px;align-items:center;margin:12px 0 8px;padding:0 2px}.farm-tab{font-size:.88rem;font-weight:700;color:#6b7f91;padding-bottom:8px;border-bottom:2px solid transparent}.farm-tab.active{color:var(--ink);border-color:var(--orange)}.stats-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:10px 0 14px}.mini-stat{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 14px}.mini-stat .label{font-size:.78rem;color:var(--muted)}.mini-stat .value{font-size:1.8rem;font-weight:760;color:var(--blue);line-height:1.2}.galpon-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:8px}.galpon{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px 10px 10px;min-height:116px;box-shadow:0 2px 6px #143b6009;text-align:center}.galpon.has{border-color:#c8d7e5}.galpon.selected{border:2px solid var(--orange);background:#fffaf4}.g-top{display:flex;justify-content:center;align-items:center}.g-icon{color:var(--blue);width:38px;height:32px;display:grid;place-items:center;margin:0 auto 4px auto}.g-icon svg{width:28px;height:28px}.galpon b{display:block;font-size:1.16rem;color:var(--ink);letter-spacing:-.04em;margin-top:2px}.galpon .g-label{display:none}.galpon p{font-size:.75rem;color:var(--blue);margin:4px 0 2px;min-height:18px;overflow-wrap:anywhere}.galpon small{font-size:.72rem;color:var(--muted)}.pill{display:inline-block;font-size:.66rem;font-weight:700;border-radius:5px;padding:3px 7px;background:#edf2f6;color:#526b80}.pill.has{background:#e2effa;color:var(--blue)}.selection-card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-top:12px}.selection-card .section-title{font-size:.82rem;color:#6a8195;font-weight:700;letter-spacing:.02em}.selection-card .selection-name{font-size:1.35rem;font-weight:760;color:var(--blue);margin:2px 0 8px}.selection-card .lot-row{display:grid;grid-template-columns:1.2fr 1.2fr 1.2fr .9fr;gap:10px;align-items:center;padding:10px 0;border-top:1px solid #ebf1f6}.selection-card .lot-row:first-of-type{border-top:0}.selection-card .linkish{color:var(--blue);font-weight:700;text-align:right}
     .empty{background:#fff;border:1px dashed #b9cbdc;border-radius:11px;padding:20px 24px;color:var(--muted)}.empty b{display:block;color:var(--blue);font-size:1rem;margin-bottom:5px}.empty p{margin:0;font-size:.83rem}.notice{border-left:4px solid var(--orange);padding:12px 15px;background:white;border-radius:8px;color:var(--ink);font-size:.86rem}.notice b{color:var(--blue)}.footer{border-top:1px solid #cddce7;margin-top:24px;padding:13px 0;color:var(--muted);font-size:.72rem;letter-spacing:.01em}
-    @media(max-width:900px){[data-testid="stMainBlockContainer"]{padding:3.5rem 1rem 1.5rem!important}.flow{grid-template-columns:1fr}.hero{padding:17px 18px}.tile{min-height:0}.kpi{min-height:86px}}
+    @media(max-width:900px){[data-testid="stMainBlockContainer"]{padding:3.5rem 1rem 1.5rem!important}.hero{padding:17px 18px}.tile{min-height:0}.kpi{min-height:86px}.stats-strip,.galpon-grid,.selection-card .lot-row{grid-template-columns:1fr}}
     </style>''',unsafe_allow_html=True)
 
     def esc(v): return html.escape(str(v))
     def brand():
-        st.markdown('''<div class="brand"><div class="mark"><svg viewBox="0 0 32 32" fill="none"><rect x="4" y="5" width="24" height="22" rx="5" stroke="#094780" stroke-width="2"/><path d="M9 16l5 5 9-10" stroke="#ed701b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 5v4m12-4v4" stroke="#094780" stroke-width="2" stroke-linecap="round"/></svg></div><div><strong>ReproTrack</strong><small>Gestión integral de bonos</small></div></div>''',unsafe_allow_html=True)
+        st.markdown('''<div class="brand"><div class="mark"><svg viewBox="0 0 32 32" fill="none"><rect x="4" y="5" width="24" height="22" rx="5" stroke="#094780" stroke-width="2"/><path d="M9 16l5 5 9-10" stroke="#ed701b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 5v4m12-4v4" stroke="#094780" stroke-width="2" stroke-linecap="round"/></svg></div><div><strong>BonoRepro</strong><small>Pago de bonos de reproductoras</small></div></div>''',unsafe_allow_html=True)
     def hero(title,sub): st.markdown(f'<div class="hero"><span class="eyebrow">REPRODUCTORAS / GESTIÓN DE BONOS</span><h1>{esc(title)}</h1><p>{esc(sub)}</p></div>',unsafe_allow_html=True)
 
     DEMO=os.getenv('REPROTRACK_DEMO','').strip()=='1'
@@ -770,7 +770,7 @@ elif __name__ == "__main__":
             return {'login':'demo_'+role,'name':'Usuario de práctica','role':role,'farm':farm}
         try: users=load_users(st.secrets['reprotrack_auth']['users'])
         except Exception:
-            hero('ReproTrack','Acceso corporativo');st.error('Falta configurar usuarios válidos en Secrets. Genera un usuario con python app.py --crear-usuario. No existe acceso anónimo.');st.stop()
+            hero('BonoRepro','Acceso corporativo');st.error('Falta configurar usuarios válidos en Secrets. Genera un usuario con python app.py --crear-usuario. No existe acceso anónimo.');st.stop()
         state=st.session_state.get('rt_identity',{}); user=users.get(state.get('login'))
         if user and state.get('fingerprint')==fingerprint(user) and time.monotonic()-state.get('last',0)<1800:
             state['last']=time.monotonic();return user
@@ -852,20 +852,23 @@ elif __name__ == "__main__":
         st.session_state.rt_nav=page;st.rerun()
     def empty(title,body):st.markdown(f'<div class="empty"><b>{esc(title)}</b><p>{esc(body)}</p></div>',unsafe_allow_html=True)
     def timeline(p=None):
-        done=len(p['done']) if p else 0; chunks=[]
+        done=len(p['done']) if p else 0
         short_names=('Cierre de lotes','Habilitar lotes','Participantes','Asistencia','Herramienta de cálculo','Validación de Producción','Consolidación','Aprobación','Gestión del pago')
-        phase_names=('Preparar el bono','Completar y validar','Aprobar y pagar')
+        phase_names=('1. Preparar el bono','2. Completar y validar','3. Aprobar y pagar')
+        chunks=[]
         for i,(day,name,role,_) in enumerate(STEPS):
-            if p is None:style,mark,node='','Programado',str(i+1)
-            elif i<done:style,mark,node='done','Realizado','✓'
-            elif p['status']!='En gestión':style,mark,node='','Cerrado','—'
-            elif i>done:style,mark,node='','Pendiente',str(i+1)
-            elif p['observation']:style,mark,node='observe','Observado','!'
-            elif date_today()>due(p['period'],i):style,mark,node='late','Vencido','!'
-            else:style,mark,node='active','Por realizar',str(i+1)
-            chunks.append(f'<div class="tile {style}"><div class="node">{node}</div><div class="tile-main"><span class="day">DÍA {day:02}</span><b>{esc(short_names[i])}</b><small>{esc(ROLES[role])}</small><div class="state">{mark}</div></div></div>')
-        groups=[f'<div class="phase"><div class="phase-head"><span class="phase-num">{i+1}</span>{phase_names[i]}</div>'+''.join(chunks[i*3:i*3+3])+'</div>' for i in range(3)]
-        st.markdown('<div class="flow">'+''.join(groups)+'</div>',unsafe_allow_html=True)
+            if p is None:style,node='','◦'
+            elif i<done:style,node='done','✓'
+            elif p['status']!='En gestión':style,node='','•'
+            elif i>done:style,node='','•'
+            elif p['observation']:style,node='observe','!'
+            elif date_today()>due(p['period'],i):style,node='late','!'
+            else:style,node='active','◌'
+            chunks.append(f'<div class="tile {style}"><div class="node">{node}</div><div class="tile-main"><b>{esc(short_names[i])}</b><small>{esc(ROLES[role])}</small></div><div class="day">Día {day}</div></div>')
+        pct=round((done/9)*100) if p else 0
+        groups=''.join([f'<div class="phase"><div class="phase-head">{phase_names[i]}</div>'+''.join(chunks[i*3:i*3+3])+'</div>' for i in range(3)])
+        subtitle=esc('Ejemplo · Chilco I' if p is None else f"{p['farm']} · {labels(p)}")
+        st.markdown('<div class="timeline-card"><div class="timeline-head"><div class="timeline-top"><div><div class="timeline-title">Seguimiento del bono</div><div class="timeline-sub">'+subtitle+'</div></div><div class="timeline-pct">'+str(pct)+'%</div></div><div class="timeline-progress"><span style="width:'+str(pct)+'%"></span></div></div><div class="flow">'+groups+'</div></div>',unsafe_allow_html=True)
     def cards(ps):
         if not ps:empty('Aún no hay expedientes','Registra un lote y crea un expediente para comenzar.');return
         for p in ps:
@@ -1092,44 +1095,67 @@ elif __name__ == "__main__":
                 if st.button('Continuar en expediente →',key='flow_'+p['id'],type='primary'):go(p)
         create_process_ui()
     elif nav=='Granjas y lotes':
-        hero('Granjas y lotes','Explora los galpones de cada granja y consulta los lotes asociados.')
-        farm=st.radio('Selecciona una granja',farms,horizontal=True,key='catalog_farm');local=[v for v in lots.values() if v['farm']==farm]
-        covered={g for v in local for g in v['galpones']};farm_ps=[p for p in processes.values() if p['farm']==farm]
-        for col,values in zip(st.columns(3),[('Galpones',12,'Catálogo de '+farm,'barn','#094780','#e6f0fa'),('Con lotes asociados',len(covered),'Registro histórico','list','#094780','#e6f0fa'),('Bonos en gestión',sum(p['status']=='En gestión' for p in farm_ps),'De esta granja','clock','#bd560c','#fff0e3')]):
-            with col:kpi(*values)
-        st.subheader('Mapa de galpones · '+farm)
-        st.caption('Selecciona un galpón para ver los lotes vinculados. No representa ocupación actual.')
-        gkey='rt_galpon_'+farm;selected_g=st.session_state.get(gkey,'G-01')
-        for start in range(1,13,4):
-            for col,i in zip(st.columns(4),range(start,start+4)):
-                g=f'G-{i:02}';members=[v for v in local if g in v['galpones']];shown=', '.join(v['code'] for v in members[:3]) or 'Sin registros';suffix=f' +{len(members)-3}' if len(members)>3 else '';style=(' has' if members else '')+(' selected' if g==selected_g else '')
-                with col:
-                    st.markdown(f'<div class="galpon{style}"><div class="g-top"><div><div class="g-label">GALPÓN</div><b>{g}</b></div><div class="g-icon">{icon_svg("barn")}</div></div><p>{esc(shown+suffix)}</p><small>{len(members)} lote(s) asociado(s)</small></div>',unsafe_allow_html=True)
-                    if st.button('Seleccionado' if g==selected_g else 'Consultar '+g,key='select_'+farm+'_'+g,use_container_width=True,type='primary' if g==selected_g else 'secondary'):
-                        st.session_state[gkey]=g;st.rerun()
-        st.subheader('Detalle · '+farm+' / '+selected_g)
+        hero('Granjas y lotes','Consulta los lotes y sus procesos de bono.')
+        farm=st.radio('Selecciona una granja',farms,horizontal=True,key='catalog_farm')
+        local=[v for v in lots.values() if v['farm']==farm]
+        covered={g for v in local for g in v['galpones']}
+        tabs_html=''.join([f'<div class="farm-tab {'active' if f==farm else ''}">{esc(f)}</div>' for f in farms])
+        st.markdown('<div class="farm-tabs">'+tabs_html+'</div>',unsafe_allow_html=True)
+        st.markdown('<div class="stats-strip">'
+                    +f'<div class="mini-stat"><div class="label">Galpones</div><div class="value">12</div></div>'
+                    +f'<div class="mini-stat"><div class="label">Con lotes asociados</div><div class="value">{len(covered)}</div></div>'
+                    +f'<div class="mini-stat"><div class="label">Sin registros</div><div class="value">{12-len(covered)}</div></div>'
+                    +'</div>',unsafe_allow_html=True)
+        st.markdown('**Mapa de galpones**')
+        gkey='rt_galpon_'+farm
+        options=[f'G-{i:02}' for i in range(1,13)]
+        selected_g=st.session_state.get(gkey,'G-01')
+        cards_html=[]
+        for g in options:
+            members=[v for v in local if g in v['galpones']]
+            lot_label=('Lote '+members[0]['code']) if members else 'Sin registros'
+            classes=' selected' if g==selected_g else ''
+            cards_html.append(f'<div class="galpon{classes}"><div class="g-top"><div class="g-icon">{icon_svg("barn")}</div></div><b>{g}</b><p>{esc(lot_label)}</p><small>{len(members)} lote(s) asociado(s)</small></div>')
+        st.markdown('<div class="galpon-grid">'+''.join(cards_html)+'</div>',unsafe_allow_html=True)
+        selected_g = st.radio('Galpón seleccionado',options,horizontal=True,index=options.index(selected_g),key='galpon_selector_'+farm,label_visibility='collapsed')
+        st.session_state[gkey]=selected_g
         members=[v for v in local if selected_g in v['galpones']]
         with st.container(border=True):
+            st.markdown('**GALPÓN SELECCIONADO**')
+            st.markdown('### '+farm+' · '+selected_g)
             if members:
                 for v in members:
-                    st.markdown('**Lote '+esc(v['code'])+'**');st.caption('Genética: '+v['genetic']+' · Galpones: '+', '.join(v['galpones']))
-                    a,b,c=st.columns(3)
-                    for col,typ in zip((a,b,c),TYPES):
-                        matches=[p for p in farm_ps if v['id'] in p['lots'] and p['type']==typ and p['status']!='Cancelado']
-                        col.caption(typ);col.write('**'+(status(matches[0]) if matches else 'Sin expediente')+'**')
-                        if matches and col.button('Ver bono',key='gal_bono_'+v['id']+'_'+typ):go(matches[0])
-            else:empty('Este galpón aún no tiene lotes','Puedes registrar un lote y asociarlo a uno o varios galpones de esta granja.')
-            if can_create:
-                with st.expander('＋ Registrar lote',expanded=not members):
-                    with st.form('lot_create_'+farm+'_'+selected_g):
-                        code=st.text_input('Código del lote',max_chars=60,placeholder='Ej. 228 o PR-2026-001');gs=st.multiselect('Galpones asociados',[f'G-{i:02}' for i in range(1,13)],default=[selected_g]);gen=st.selectbox('Genética',['Por confirmar','ROSS','COBB'])
-                        if st.form_submit_button('Guardar lote',type='primary'):perform(lambda:svc.create_lot(farm,code,gs,gen),'Lote registrado y guardado.')
+                    st.markdown('**Lote '+esc(v['code'])+'**')
+                    for typ in TYPES:
+                        a,b=st.columns([3,1])
+                        a.write(typ)
+                        target=[pr for pr in processes.values() if pr['farm']==farm and v['id'] in pr['lots'] and pr['type']==typ and pr['status']!='Cancelado']
+                        if target:
+                            if b.button('Consultar expediente',key='gal_bono_'+v['id']+'_'+typ):
+                                go(target[0])
+                        else:
+                            b.caption('Sin expediente')
+            else:
+                st.caption('Sin registros en este galpón.')
+        st.caption('Prototipo interactivo. En la aplicación se consulta el historial real.')
+        if can_create:
+            with st.expander('Registrar lote',expanded=not members):
+                with st.form('lot_create_'+farm+'_'+selected_g):
+                    code=st.text_input('Código del lote',max_chars=60,placeholder='Ej. 228 o PR-2026-001')
+                    gs=st.multiselect('Galpones asociados',options,default=[selected_g])
+                    gen=st.selectbox('Genética',['Por confirmar','ROSS','COBB'])
+                    if st.form_submit_button('Guardar lote',type='primary'):
+                        perform(lambda:svc.create_lot(farm,code,gs,gen),'Lote registrado y guardado.')
         with st.expander('Consultar todos los lotes de '+farm,expanded=bool(local)):
-            query=norm(st.text_input('Buscar lote',key='lot_search_'+farm));filtered=[v for v in local if not query or query in norm(v['code'])]
-            if filtered:st.dataframe([{'Lote':v['code'],'Genética':v['genetic'],'Galpones':', '.join(v['galpones']),'Registro':v['created'][:10],'Expedientes':sum(v['id'] in p['lots'] for p in processes.values())} for v in filtered],hide_index=True,use_container_width=True)
-            else:st.caption('No hay lotes en esta selección.')
+            query=norm(st.text_input('Buscar lote',key='lot_search_'+farm))
+            filtered=[v for v in local if not query or query in norm(v['code'])]
+            if filtered:
+                st.dataframe([{'Lote':v['code'],'Genética':v['genetic'],'Galpones':', '.join(v['galpones']),'Registro':v['created'][:10],'Expedientes':sum(v['id'] in pr['lots'] for pr in processes.values())} for v in filtered],hide_index=True,use_container_width=True)
+            else:
+                st.caption('No hay lotes en esta selección.')
         if can_create and local and st.button('Crear expediente de bono →',key='farm_exp',type='primary'):
-            st.session_state['new_pr_farm']=farm;navigate('Expedientes')
+            st.session_state['new_pr_farm']=farm
+            navigate('Expedientes')
     elif nav=='Expedientes':
         hero('Expedientes de bonos','Todo el expediente en un solo lugar: participantes, asistencia, cálculo y trazabilidad.');create_process_ui();ps=filter_processes('exp',True)
         if not ps:cards(ps)
