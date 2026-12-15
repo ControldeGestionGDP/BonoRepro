@@ -1,4 +1,4 @@
-"""ReproTrack V1.2.1 | diseño integral, seguimiento y personal; motor experimental separado de pagos.
+"""BonoRepro V1.2.3 | diseño compacto, selección integral y reporte operativo; motor experimental separado de pagos.
 El diario es la única fuente de verdad. No se modifica ni borra el historial.
 """
 from __future__ import annotations
@@ -19,8 +19,8 @@ STEPS=(
  (18,'Enviar herramienta','asistente_cg','Registra la referencia de la herramienta de cálculo verificada por Control de Gestión.'),
  (18,'Validar herramienta','jefe_prod','Verifica la herramienta de cálculo y registra tu conformidad u observación.'),
  (19,'Validar y consolidar herramientas','coordinador_cg','Referencia de consolidación y validación externa de Control de Gestión.'),
- (20,'Aprobar pago del incentivo','gg','Referencia de aprobación emitida fuera de ReproTrack.'),
- (21,'Gestionar pago del bono','gh','Referencia de confirmación de pago fuera de ReproTrack.'),
+ (20,'Aprobar pago del incentivo','gg','Referencia de aprobación emitida fuera de BonoRepro.'),
+ (21,'Gestionar pago del bono','gh','Referencia de confirmación de pago fuera de BonoRepro.'),
 )
 HEADER=['event_id','entity_id','event_type','revision','actor','role','farm','timestamp','payload_json']
 CAT_HEADER=['granja','galpon']
@@ -542,7 +542,7 @@ class Service(_ServiceV10):
                 pr=s['processes'].get(pid)
                 if not pr or pr['revision']!=expected:raise RuleError('Expediente desactualizado.')
                 i=len(pr['done'])
-                if i in (2,3):raise RuleError('Completa la etapa estructurada en ReproTrack.')
+                if i in (2,3):raise RuleError('Completa la etapa estructurada en BonoRepro.')
                 if i==4:raise RuleError('Registra la constancia de la herramienta externa validada.')
                 if i>=5 and pr.get('calculation'):raise RuleError('El cálculo histórico RT12 no está conciliado. Coordinación debe devolver la actividad de cálculo y registrar la herramienta externa validada.')
                 if i>=9:raise RuleError('Expediente cerrado.')
@@ -660,6 +660,40 @@ def parse_template(blob,kind,pr,s,period='',start='',end=''):
 import sys
 from getpass import getpass
 
+
+def operational_report(processes,lots,today=None):
+    """Build an XLSX report from the already role-scoped selection. No payroll data."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    today=today or date_today()
+    w=Workbook(); summary=w.active;summary.title='Resumen'; detail=w.create_sheet('Expedientes'); steps=w.create_sheet('Actividades')
+    summary.append(['Granja','Expedientes','En gestión','Vencidos','Pagos registrados','Actividades realizadas','Avance promedio %'])
+    detail.append(['Expediente','Periodo','Granja','Tipo de bono','Lotes','Estado','Actividades realizadas','Avance %','Siguiente actividad','Responsable','Fecha prevista'])
+    steps.append(['Expediente','Granja','Periodo','Actividad','Responsable','Fecha prevista','Estado','Fecha realizada'])
+    for farm in FARMS:
+        local=[p for p in processes if p['farm']==farm]
+        if not local:continue
+        n=len(local);done=sum(len(p['done']) for p in local)
+        summary.append([farm,n,sum(p['status']=='En gestión' for p in local),sum(p['status']=='En gestión' and today>due(p['period'],len(p['done'])) for p in local),sum(p['status']=='Pagado registrado' for p in local),done,round(done/(9*n)*100,2)])
+    for p in processes:
+        n=len(p['done']);active=p['status']=='En gestión' and n<9
+        detail.append([p['id'],p['period'],p['farm'],p['type'],', '.join(lots[k]['code'] for k in p['lots']),display_status(p,today),n,round(n/9*100,2),STEPS[n][1] if active else '',ROLES[STEPS[n][2]] if active else '',due(p['period'],n).isoformat() if active else ''])
+        for i,(_,name,role,_) in enumerate(STEPS):
+            status='Realizado' if i<n else 'Cerrado' if not active else 'Pendiente' if i>n else 'Observado' if p['observation'] else 'Vencido' if today>due(p['period'],i) else 'Por realizar'
+            steps.append([p['id'],p['farm'],p['period'],name,ROLES[role],due(p['period'],i).isoformat(),status,p['done'][i]['at'] if i<n else ''])
+    for sh in w:
+        sh.freeze_panes='A2';sh.auto_filter.ref=sh.dimensions
+        for row in sh:
+            for c in row:
+                if isinstance(c.value,str):c.data_type='s'
+                if c.row==1:c.fill=PatternFill('solid',fgColor='094780');c.font=Font(color='FFFFFF',bold=True);c.alignment=Alignment(vertical='center',wrap_text=True)
+                elif c.row%2==0:c.fill=PatternFill('solid',fgColor='F0F5FA')
+        sh.row_dimensions[1].height=30
+        for col in sh.columns:
+            sh.column_dimensions[get_column_letter(col[0].column)].width=min(48,max(15,max(len(str(c.value or '')) for c in col)+3))
+    out=io.BytesIO();w.save(out);w.close();return out.getvalue()
+
 def crear_usuario_cli():
     login=input('Usuario (ej. usuario@donpollo.pe): ').strip().lower()
     if not re.fullmatch(r'[a-z0-9._@-]{1,100}',login):raise SystemExit('Usuario inválido.')
@@ -724,6 +758,40 @@ elif __name__ == "__main__":
     .farm-tabs{display:flex;gap:18px;align-items:center;margin:12px 0 8px;padding:0 2px}.farm-tab{font-size:.88rem;font-weight:700;color:#6b7f91;padding-bottom:8px;border-bottom:2px solid transparent}.farm-tab.active{color:var(--ink);border-color:var(--orange)}.stats-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:10px 0 14px}.mini-stat{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 14px}.mini-stat .label{font-size:.78rem;color:var(--muted)}.mini-stat .value{font-size:1.8rem;font-weight:760;color:var(--blue);line-height:1.2}.galpon-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:8px}.galpon{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px 10px 10px;min-height:116px;box-shadow:0 2px 6px #143b6009;text-align:center}.galpon.has{border-color:#c8d7e5}.galpon.selected{border:2px solid var(--orange);background:#fffaf4}.g-top{display:flex;justify-content:center;align-items:center}.g-icon{color:var(--blue);width:38px;height:32px;display:grid;place-items:center;margin:0 auto 4px auto}.g-icon svg{width:28px;height:28px}.galpon b{display:block;font-size:1.16rem;color:var(--ink);letter-spacing:-.04em;margin-top:2px}.galpon .g-label{display:none}.galpon p{font-size:.75rem;color:var(--blue);margin:4px 0 2px;min-height:18px;overflow-wrap:anywhere}.galpon small{font-size:.72rem;color:var(--muted)}.pill{display:inline-block;font-size:.66rem;font-weight:700;border-radius:5px;padding:3px 7px;background:#edf2f6;color:#526b80}.pill.has{background:#e2effa;color:var(--blue)}.selection-card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-top:12px}.selection-card .section-title{font-size:.82rem;color:#6a8195;font-weight:700;letter-spacing:.02em}.selection-card .selection-name{font-size:1.35rem;font-weight:760;color:var(--blue);margin:2px 0 8px}.selection-card .lot-row{display:grid;grid-template-columns:1.2fr 1.2fr 1.2fr .9fr;gap:10px;align-items:center;padding:10px 0;border-top:1px solid #ebf1f6}.selection-card .lot-row:first-of-type{border-top:0}.selection-card .linkish{color:var(--blue);font-weight:700;text-align:right}
     .empty{background:#fff;border:1px dashed #b9cbdc;border-radius:11px;padding:20px 24px;color:var(--muted)}.empty b{display:block;color:var(--blue);font-size:1rem;margin-bottom:5px}.empty p{margin:0;font-size:.83rem}.notice{border-left:4px solid var(--orange);padding:12px 15px;background:white;border-radius:8px;color:var(--ink);font-size:.86rem}.notice b{color:var(--blue)}.footer{border-top:1px solid #cddce7;margin-top:24px;padding:13px 0;color:var(--muted);font-size:.72rem;letter-spacing:.01em}
     @media(max-width:900px){[data-testid="stMainBlockContainer"]{padding:3.5rem 1rem 1.5rem!important}.hero{padding:17px 18px}.tile{min-height:0}.kpi{min-height:86px}.stats-strip,.galpon-grid,.selection-card .lot-row{grid-template-columns:1fr}}
+
+    /* Shared control rhythm; override the nested Streamlit markdown flex container. */
+    [data-testid="stSidebar"] [data-testid="stButton"] button,
+    [data-testid="stSidebar"] .stButton button{display:flex!important;justify-content:flex-start!important;align-items:center!important;text-align:left!important;width:100%!important;min-height:42px!important;padding:10px 12px!important;gap:8px!important}
+    [data-testid="stSidebar"] .stButton button [data-testid="stMarkdownContainer"]{width:auto!important;min-width:0!important;flex:1!important;text-align:left!important;justify-content:flex-start!important;align-items:flex-start!important}
+    [data-testid="stSidebar"] .stButton button [data-testid="stIconMaterial"]{flex:0 0 20px!important;width:20px!important;font-size:18px!important;text-align:center!important}
+    [data-testid="stSidebar"] .stButton button p{width:100%!important;text-align:left!important;margin:0!important;line-height:1.35!important}
+    [data-testid="stSidebar"] .stButton{margin:0!important}
+    [data-testid="stSidebar"] [data-testid="stVerticalBlock"]{gap:.45rem!important}
+    [data-testid="stMain"] :is(.stButton,.stFormSubmitButton,.stDownloadButton){margin-block:6px!important}
+    [data-testid="stMain"] :is(.stButton,.stFormSubmitButton,.stDownloadButton) button{min-height:42px!important;padding:9px 16px!important;border-radius:8px!important;line-height:1.35!important;white-space:normal!important}
+    [data-testid="stMain"] [data-testid="stExpander"]{margin-block:10px!important;overflow:hidden}
+    [data-testid="stExpander"] details summary{padding:12px 16px!important;min-height:44px!important;align-items:center!important;border-radius:9px!important}
+    [data-testid="stExpander"] [data-testid="stExpanderDetails"]{padding:16px!important}
+    [data-testid="stMain"] [data-testid="stForm"]{padding:16px!important}
+    [data-testid="stMain"] [data-testid="stHorizontalBlock"]{gap:12px!important}
+    .empty{padding:16px 18px;margin:4px 0 10px}.notice{margin:4px 0 10px}.hero{margin-bottom:8px}
+    .timeline-card{margin:8px 0 14px}.timeline-card .flow{padding:8px}.timeline-card .phase{margin-bottom:8px}.timeline-card .phase:last-child{margin-bottom:0}.timeline-card .phase-head{padding:9px 12px}.timeline-card .tile{min-height:53px;padding:9px 12px;align-items:center}.timeline-card .tile .node{margin:0}.timeline-card .tile .day{font-size:.73rem}.timeline-card .tile .state{display:block;font-size:.67rem;font-weight:650;color:var(--muted);margin-top:2px}.timeline-card .tile.done .state{color:#11774b}.timeline-card .tile.active .state{color:#a84c0c}.timeline-card .tile.late .state{color:#a32634}.timeline-card .tile.observe .state{color:#875600}
+    .st-key-rt_farm_tabs [role="radiogroup"]{gap:8px!important;flex-wrap:wrap!important}.st-key-rt_farm_tabs [data-baseweb="radio"]{padding:7px 12px!important;border:1px solid var(--line);border-radius:8px;background:white;margin:0!important}.st-key-rt_farm_tabs [data-baseweb="radio"]:has(input:checked){border-color:var(--blue);background:#e7eff8}
+    .st-key-rt_galpon_grid [data-testid="stVerticalBlock"]{gap:8px!important}
+    .st-key-rt_galpon_grid [data-testid="stHorizontalBlock"]{gap:10px!important;flex-wrap:wrap!important}
+    .st-key-rt_galpon_grid [data-testid="stColumn"]{min-width:0!important;flex:1 1 calc(25% - 10px)!important}
+    [data-testid="stMain"] .st-key-rt_galpon_grid .stButton{margin:0!important}
+    [data-testid="stMain"] .st-key-rt_galpon_grid .stButton button{display:flex!important;flex-direction:column!important;justify-content:center!important;align-items:center!important;text-align:center!important;gap:4px!important;width:100%!important;min-height:100px!important;height:100%!important;padding:10px 6px!important;background:#fff!important;border:1px solid #d2dfe9!important;border-radius:9px!important;color:var(--muted)!important;box-shadow:0 1px 3px #17354e08!important}
+    .st-key-rt_galpon_grid .stButton button:before{content:"";display:block;width:34px;height:29px;flex:none;background:center/contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 46'%3E%3Cpath d='M4 17L32 3L60 17' fill='none' stroke='%239aafbf' stroke-width='3' stroke-linejoin='round'/%3E%3Crect x='8' y='17' width='48' height='26' rx='2' fill='%23f0f4f7' stroke='%239aafbf' stroke-width='1.5'/%3E%3Crect x='25' y='26' width='14' height='17' fill='white' stroke='%239aafbf'/%3E%3Cpath d='M13 23H20M44 23H51' stroke='%239aafbf' stroke-width='2'/%3E%3C/svg%3E")}
+    .st-key-rt_galpon_grid [class*="st-key-rt_has_"] .stButton button:before{filter:brightness(.65) saturate(2.5)}
+    [data-testid="stMain"] .st-key-rt_galpon_grid .stButton button[kind="primary"], [data-testid="stMain"] .st-key-rt_galpon_grid .stButton button[data-testid="stBaseButton-primary"]{background:#fff8ef!important;border:2px solid var(--orange)!important;color:var(--blue)!important}
+    .st-key-rt_galpon_grid .stButton button:hover{border-color:var(--orange)!important;background:#fff8ef!important}
+    .st-key-rt_galpon_grid .stButton button:focus-visible{outline:2px solid var(--blue)!important;outline-offset:2px}
+    .st-key-rt_galpon_grid .stButton button p{font-size:.72rem!important;line-height:1.35!important;margin:0!important;color:inherit!important;text-align:center!important;overflow-wrap:anywhere!important}
+    .st-key-rt_galpon_grid .stButton button strong{display:block!important;font-size:1rem!important;color:var(--ink)!important}
+    .st-key-rt_galpon_grid .stButton button [data-testid="stMarkdownContainer"]{text-align:center!important;overflow:hidden}
+    .stats-strip{margin:6px 0 10px}.mini-stat{padding:9px 12px}.mini-stat .value{font-size:1.5rem}.selection-name{color:var(--blue);font-size:1.1rem;font-weight:720;margin:2px 0 8px}
+    @media(max-width:700px){.st-key-rt_galpon_grid [data-testid="stColumn"]{flex:1 1 calc(50% - 10px)!important;width:calc(50% - 10px)!important}.stats-strip{grid-template-columns:repeat(3,minmax(0,1fr))!important}.mini-stat{padding:7px}.mini-stat .label{font-size:.67rem}.timeline-card .tile .day{font-size:.66rem}.timeline-card .tile b{font-size:.83rem}.timeline-card .tile small{font-size:.69rem}}
     </style>''',unsafe_allow_html=True)
 
     def esc(v): return html.escape(str(v))
@@ -794,7 +862,7 @@ elif __name__ == "__main__":
             st.info('No se cambiarán las hojas de IncubaTrack. Utiliza primero un libro de prueba privado.')
             if u['role']=='admin':
                 confirm=st.checkbox('Confirmo que este es el libro autorizado y que sus permisos son adecuados.')
-                if st.button('Inicializar ReproTrack',disabled=not confirm,type='primary'):
+                if st.button('Inicializar BonoRepro',disabled=not confirm,type='primary'):
                     store.initialize();st.rerun()
             else: st.warning('Un administrador debe inicializar la base.')
             if st.button('Cerrar sesión'):clear_session();st.rerun()
@@ -815,9 +883,9 @@ elif __name__ == "__main__":
         brand()
         st.caption('GESTIÓN OPERATIVA')
         if st.session_state.get('rt_nav') not in NAV:st.session_state.rt_nav=NAV[0]
-        nav_icons={'Centro de gestión':'▦','Flujo de bonos':'⇄','Granjas y lotes':'⌂','Expedientes':'▤','Maestro de personal':'♙','Histórico y auditoría':'◷','Más herramientas':'⚙'}
+        nav_icons={'Centro de gestión':'dashboard','Flujo de bonos':'account_tree','Granjas y lotes':'warehouse','Expedientes':'folder_open','Maestro de personal':'groups','Histórico y auditoría':'history','Más herramientas':'settings'}
         for p in NAV:
-            if st.button(nav_icons[p]+'  '+p,key='nav_'+p,use_container_width=True,type='primary' if st.session_state.rt_nav==p else 'secondary'):
+            if st.button(p,icon=':material/'+nav_icons[p]+':',key='nav_'+p,use_container_width=True,type='primary' if st.session_state.rt_nav==p else 'secondary'):
                 st.session_state.rt_nav=p;st.rerun()
         st.divider();st.markdown('**'+esc(u['name'])+'**');st.caption(ROLES[u['role']]+' · '+u['farm'])
         if not DEMO and st.button('Cerrar sesión',use_container_width=True):clear_session();st.rerun()
@@ -857,18 +925,18 @@ elif __name__ == "__main__":
         phase_names=('1. Preparar el bono','2. Completar y validar','3. Aprobar y pagar')
         chunks=[]
         for i,(day,name,role,_) in enumerate(STEPS):
-            if p is None:style,node='','◦'
-            elif i<done:style,node='done','✓'
-            elif p['status']!='En gestión':style,node='','•'
-            elif i>done:style,node='','•'
-            elif p['observation']:style,node='observe','!'
-            elif date_today()>due(p['period'],i):style,node='late','!'
-            else:style,node='active','◌'
-            chunks.append(f'<div class="tile {style}"><div class="node">{node}</div><div class="tile-main"><b>{esc(short_names[i])}</b><small>{esc(ROLES[role])}</small></div><div class="day">Día {day}</div></div>')
+            if p is None:style,node,mark='','◦','Programado'
+            elif i<done:style,node,mark='done','✓','Realizado'
+            elif p['status']!='En gestión':style,node,mark='','—','Cerrado'
+            elif i>done:style,node,mark='','•','Pendiente'
+            elif p['observation']:style,node,mark='observe','!','Observado'
+            elif date_today()>due(p['period'],i):style,node,mark='late','!','Vencido'
+            else:style,node,mark='active','◌','Por realizar'
+            chunks.append(f'<div class="tile {style}"><div class="node">{node}</div><div class="tile-main"><b>{esc(short_names[i])}</b><small>{esc(ROLES[role])}</small><div class="state">{mark}</div></div><div class="day">Día {day}</div></div>')
         pct=round((done/9)*100) if p else 0
         groups=''.join([f'<div class="phase"><div class="phase-head">{phase_names[i]}</div>'+''.join(chunks[i*3:i*3+3])+'</div>' for i in range(3)])
-        subtitle=esc('Ejemplo · Chilco I' if p is None else f"{p['farm']} · {labels(p)}")
-        st.markdown('<div class="timeline-card"><div class="timeline-head"><div class="timeline-top"><div><div class="timeline-title">Seguimiento del bono</div><div class="timeline-sub">'+subtitle+'</div></div><div class="timeline-pct">'+str(pct)+'%</div></div><div class="timeline-progress"><span style="width:'+str(pct)+'%"></span></div></div><div class="flow">'+groups+'</div></div>',unsafe_allow_html=True)
+        subtitle=esc('Calendario mensual · días 13 al 21' if p is None else f"{p['farm']} · {labels(p)}")
+        st.markdown('<div class="timeline-card"><div class="timeline-head"><div class="timeline-top"><div><div class="timeline-title">Seguimiento del bono</div><div class="timeline-sub">'+subtitle+'</div></div><div class="timeline-pct">'+(str(pct)+'%' if p else '9 etapas')+'</div></div><div class="timeline-progress"><span style="width:'+str(pct)+'%"></span></div></div><div class="flow">'+groups+'</div></div>',unsafe_allow_html=True)
     def cards(ps):
         if not ps:empty('Aún no hay expedientes','Registra un lote y crea un expediente para comenzar.');return
         for p in ps:
@@ -881,14 +949,15 @@ elif __name__ == "__main__":
         with st.expander('＋ Nuevo expediente de bono',expanded=not bool(processes)):
             farm=st.selectbox('Granja del expediente',farms,key='new_pr_farm'); eligible={k:v for k,v in lots.items() if v['farm']==farm}
             if not eligible:
-                empty('Primero registra un lote','Selecciona los galpones y registra el código del lote. Después podrás crear su bono.')
-                if st.button('Ir a Granjas y lotes →',key='onboard_lots',type='primary'):
+                st.markdown('**Primero registra un lote**')
+                st.caption('Selecciona los galpones y registra el código del lote. Después podrás crear su bono.')
+                if st.button('Ir a Granjas y lotes →',key='onboard_lots',type='primary',use_container_width=True):
                     st.session_state['catalog_farm']=farm;navigate('Granjas y lotes')
                 return
             with st.form('create_process',clear_on_submit=False):
                 a,b=st.columns(2); year=a.number_input('Año',min_value=2000,max_value=2099,value=date_today().year,step=1);month=b.selectbox('Mes',list(range(1,13)),index=date_today().month-1,format_func=lambda m:f'{m:02}')
                 typ=st.selectbox('Tipo de bono',TYPES);ls=st.multiselect('Lotes incluidos',list(eligible),format_func=lambda k:eligible[k]['code']+' · '+', '.join(eligible[k]['galpones']));note=st.text_area('Comentario inicial (opcional)',max_chars=500)
-                if st.form_submit_button('Crear expediente',type='primary'):perform(lambda:svc.create_process(farm,f'{year:04}-{month:02}',typ,ls,note),'Expediente creado. Ya está disponible para el responsable del cierre.')
+                if st.form_submit_button('Crear expediente',type='primary',use_container_width=True):perform(lambda:svc.create_process(farm,f'{year:04}-{month:02}',typ,ls,note),'Expediente creado. Ya está disponible para el responsable del cierre.')
 
     def personal_enabled():
         return DEMO or st.secrets.get('REPROTRACK_PERSONAL_DATA_ENABLED',False) is True
@@ -996,7 +1065,7 @@ elif __name__ == "__main__":
             st.markdown('<div class="notice"><b>Herramienta de cálculo:</b> mientras se concilian los criterios de los Excel, registra la referencia de la herramienta revisada por Control de Gestión. El flujo sigue disponible sin usar importes no verificados.</div>',unsafe_allow_html=True)
             with st.form('external_tool_'+key):
                 ref=st.text_area('Referencia de la herramienta verificada',max_chars=440,placeholder='Nombre del archivo / versión / referencia de revisión (sin datos personales)');confirm=st.checkbox('Confirmo que la herramienta externa fue revisada con los criterios vigentes y sus importes verificados.')
-                if st.form_submit_button('Registrar herramienta y continuar',type='primary'):
+                if st.form_submit_button('Registrar herramienta y continuar',type='primary',use_container_width=True):
                     if not confirm:st.error('Confirma la revisión antes de continuar.')
                     else:perform(lambda:svc.submit_external_tool(p['id'],p['revision'],ref),'Herramienta registrada. Producción puede continuar con su validación.')
             if DEMO:
@@ -1081,6 +1150,7 @@ elif __name__ == "__main__":
         ps=filter_processes('flow',True)
         for col,values in zip(st.columns(3),[('Expedientes',len(ps),'En la selección','folder','#094780','#e6f0fa'),('Por atender',sum(p['status']=='En gestión' for p in ps),'Actividades en curso','clock','#bd560c','#fff0e3'),('Pagos registrados',sum(p['status']=='Pagado registrado' for p in ps),'Flujo completado','check','#16845d','#e3f5eb')]):
             with col:kpi(*values)
+        create_process_ui()
         if not ps:
             empty('Todavía no hay bonos en esta selección','El calendario se mantiene visible para que conozcas el flujo antes de registrar un expediente.')
             st.subheader('Calendario mensual · días 13 al 21');timeline()
@@ -1093,36 +1163,38 @@ elif __name__ == "__main__":
                 a,b=st.columns([3,1]);a.markdown(f"**{p['farm']} · {p['type']}**");a.caption('Lotes '+labels(p)+' · '+p['period']);b.markdown('**'+status(p)+'**');b.caption(f"{len(p['done'])} de 9 actividades");st.progress(len(p['done'])/9)
                 st.markdown(f'<div class="notice"><b>Siguiente actividad:</b> {esc(nextstep(p))}</div>',unsafe_allow_html=True);timeline(p)
                 if st.button('Continuar en expediente →',key='flow_'+p['id'],type='primary'):go(p)
-        create_process_ui()
     elif nav=='Granjas y lotes':
         hero('Granjas y lotes','Consulta los lotes y sus procesos de bono.')
-        farm=st.radio('Selecciona una granja',farms,horizontal=True,key='catalog_farm')
+        with st.container(key='rt_farm_tabs'):
+            farm=st.radio('Selecciona una granja',farms,horizontal=True,key='catalog_farm',label_visibility='collapsed')
         local=[v for v in lots.values() if v['farm']==farm]
         covered={g for v in local for g in v['galpones']}
-        tabs_html=''.join([f'<div class="farm-tab {'active' if f==farm else ''}">{esc(f)}</div>' for f in farms])
-        st.markdown('<div class="farm-tabs">'+tabs_html+'</div>',unsafe_allow_html=True)
         st.markdown('<div class="stats-strip">'
                     +f'<div class="mini-stat"><div class="label">Galpones</div><div class="value">12</div></div>'
                     +f'<div class="mini-stat"><div class="label">Con lotes asociados</div><div class="value">{len(covered)}</div></div>'
                     +f'<div class="mini-stat"><div class="label">Sin registros</div><div class="value">{12-len(covered)}</div></div>'
                     +'</div>',unsafe_allow_html=True)
-        st.markdown('**Mapa de galpones**')
+        st.subheader('Mapa de galpones')
+        st.caption('Selecciona una tarjeta para consultar sus lotes. Las asociaciones son históricas, no ocupación actual.')
         gkey='rt_galpon_'+farm
         options=[f'G-{i:02}' for i in range(1,13)]
         selected_g=st.session_state.get(gkey,'G-01')
-        cards_html=[]
-        for g in options:
-            members=[v for v in local if g in v['galpones']]
-            lot_label=('Lote '+members[0]['code']) if members else 'Sin registros'
-            classes=' selected' if g==selected_g else ''
-            cards_html.append(f'<div class="galpon{classes}"><div class="g-top"><div class="g-icon">{icon_svg("barn")}</div></div><b>{g}</b><p>{esc(lot_label)}</p><small>{len(members)} lote(s) asociado(s)</small></div>')
-        st.markdown('<div class="galpon-grid">'+''.join(cards_html)+'</div>',unsafe_allow_html=True)
-        selected_g = st.radio('Galpón seleccionado',options,horizontal=True,index=options.index(selected_g),key='galpon_selector_'+farm,label_visibility='collapsed')
-        st.session_state[gkey]=selected_g
+        if selected_g not in options:selected_g=options[0]
+        def choose_g(g):st.session_state[gkey]=g
+        with st.container(key='rt_galpon_grid'):
+            for start in range(0,12,4):
+                for col,g in zip(st.columns(4),options[start:start+4]):
+                    members=[v for v in local if g in v['galpones']]
+                    lot_label=('Lote '+members[0]['code'] if len(members)==1 else f'{len(members)} lotes asociados') if members else 'Sin registros'
+                    # Lot codes may contain Markdown characters. Escape them before rendering a label.
+                    safe_label=lot_label.replace('_',r'\_')
+                    with col:
+                        with st.container(key=('rt_has_' if members else 'rt_empty_')+g):
+                            st.button(f'**{g}**  \n{safe_label}',key='select_'+farm+'_'+g,type='primary' if g==selected_g else 'secondary',use_container_width=True,on_click=choose_g,args=(g,))
         members=[v for v in local if selected_g in v['galpones']]
         with st.container(border=True):
-            st.markdown('**GALPÓN SELECCIONADO**')
-            st.markdown('### '+farm+' · '+selected_g)
+            st.caption('GALPÓN SELECCIONADO')
+            st.markdown('<div class="selection-name">'+esc(farm+' · '+selected_g)+'</div>',unsafe_allow_html=True)
             if members:
                 for v in members:
                     st.markdown('**Lote '+esc(v['code'])+'**')
@@ -1137,14 +1209,16 @@ elif __name__ == "__main__":
                             b.caption('Sin expediente')
             else:
                 st.caption('Sin registros en este galpón.')
-        st.caption('Prototipo interactivo. En la aplicación se consulta el historial real.')
         if can_create:
             with st.expander('Registrar lote',expanded=not members):
+                whole=st.radio('Alcance del lote',['Galpones específicos','Toda la granja (12 galpones)'],horizontal=True,key='lot_scope_'+farm+'_'+selected_g)
                 with st.form('lot_create_'+farm+'_'+selected_g):
                     code=st.text_input('Código del lote',max_chars=60,placeholder='Ej. 228 o PR-2026-001')
-                    gs=st.multiselect('Galpones asociados',options,default=[selected_g])
+                    if whole=='Toda la granja (12 galpones)':
+                        gs=options.copy();st.info('Se asociarán los 12 galpones de '+farm+' (G-01 a G-12).')
+                    else:gs=st.multiselect('Galpones asociados',options,default=[selected_g],key='lot_gs_'+farm+'_'+selected_g)
                     gen=st.selectbox('Genética',['Por confirmar','ROSS','COBB'])
-                    if st.form_submit_button('Guardar lote',type='primary'):
+                    if st.form_submit_button('Guardar lote',type='primary',use_container_width=True):
                         perform(lambda:svc.create_lot(farm,code,gs,gen),'Lote registrado y guardado.')
         with st.expander('Consultar todos los lotes de '+farm,expanded=bool(local)):
             query=norm(st.text_input('Buscar lote',key='lot_search_'+farm))
@@ -1172,13 +1246,13 @@ elif __name__ == "__main__":
             if p['status']=='En gestión':
                 i=len(p['done']);day,name,role,hint=STEPS[i];st.subheader('Siguiente actividad · '+name);st.caption(ROLES[role]+' · Fecha planificada: '+due(p['period'],i).strftime('%d/%m/%Y'));st.info(hint)
                 if i>=5:
-                    st.caption('Registra la constancia corporativa de esta actividad. ReproTrack no autoriza transferencias.')
+                    st.caption('Registra la constancia corporativa de esta actividad. BonoRepro no autoriza transferencias.')
                     if p.get('calculation'):st.warning('El cálculo RT12 guardado no está conciliado; Coordinación debe devolver la etapa de cálculo antes de continuar.')
                 if i in (2,3,4) and u['role']==role:structured_step(p,i)
                 elif u['role']==role:
                     with st.form('action_'+pid+'_'+str(p['revision'])):
                         evidence=st.text_area('Referencia verificable o motivo de observación (sin DNI ni importes)',max_chars=500);confirmed=st.checkbox('Confirmo que he realizado y verificado esta actividad fuera del sistema.')
-                        a,b=st.columns(2);complete=a.form_submit_button('Marcar realizado',type='primary');observe=b.form_submit_button('Registrar observación')
+                        a,b=st.columns(2);complete=a.form_submit_button('Marcar realizado',type='primary',use_container_width=True);observe=b.form_submit_button('Registrar observación',use_container_width=True)
                         if complete:
                             if not confirmed:st.error('Confirma la actividad antes de marcarla realizada.')
                             else:perform(lambda:svc.change(pid,p['revision'],'COMPLETE',evidence),'Actividad registrada. El siguiente responsable ya puede continuar.')
@@ -1190,7 +1264,7 @@ elif __name__ == "__main__":
                         if options:
                             with st.form('reopen_'+pid+'_'+str(p['revision'])):
                                 action=st.selectbox('Acción',options);target=st.selectbox('Actividad a devolver',list(range(i)),format_func=lambda j:STEPS[j][1]) if i else None;why=st.text_area('Sustento obligatorio',max_chars=500);accept=st.checkbox('Entiendo que la devolución invalida las actividades posteriores.')
-                                if st.form_submit_button('Confirmar decisión'):
+                                if st.form_submit_button('Confirmar decisión',use_container_width=True):
                                     if not accept:st.error('Confirma la decisión.')
                                     else:perform(lambda:svc.change(pid,p['revision'],{'Devolver actividad anterior':'REOPEN','Cancelar expediente':'CANCEL','No aplica pago':'NOT_APPLICABLE'}[action],why,target),'Decisión registrada con trazabilidad.')
             tab1,tab2,tab3=st.tabs(['Personal y asistencia','Cálculo del bono','Historial de actividades'])
@@ -1214,6 +1288,8 @@ elif __name__ == "__main__":
         for col,values in zip(st.columns(3),[('Expedientes',len(ps),'En la selección','folder','#094780','#e6f0fa'),('Pagos registrados',sum(p['status']=='Pagado registrado' for p in ps),'Constancias históricas','check','#16845d','#e3f5eb'),('Actividades registradas',sum(len(p['done']) for p in ps),'Avance vigente','clock','#bd560c','#fff0e3')]):
             with col:kpi(*values)
         rows=[{'Expediente':p['id'],'Periodo':p['period'],'Granja':p['farm'],'Tipo':p['type'],'Lotes':labels(p),'Estado':status(p),'Avance':f'{len(p["done"])}/9','Siguiente':nextstep(p)} for p in ps]
+        if ps:
+            st.download_button('Descargar reporte operativo Excel',operational_report(ps,lots),file_name='BonoRepro_Seguimiento_'+date_today().isoformat()+'.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='report_operativo',use_container_width=True)
         if u['role'] in ('admin','coordinador_cg','gg'):
             t1,t2=st.tabs(['Histórico de bonos','Registro de actividades'])
             with t1:
@@ -1225,7 +1301,7 @@ elif __name__ == "__main__":
         elif rows:st.dataframe(rows,hide_index=True,use_container_width=True)
         else:empty('Sin historial en esta selección','Cambia los filtros para consultar otros periodos.')
     elif nav=='Más herramientas':
-        hero('Más herramientas','Consulta el calendario, los permisos y la evolución de ReproTrack.')
+        hero('Más herramientas','Consulta el calendario, los permisos y la evolución de BonoRepro.')
         t1,t2,t3=st.tabs(['Calendario','Administración','Próximas versiones'])
         with t1:
             timeline();st.caption('Las actividades pueden realizarse antes del día previsto. El orden y los responsables se mantienen.')
@@ -1241,7 +1317,7 @@ elif __name__ == "__main__":
             else:st.info('La configuración de la plataforma corresponde a administración.')
         with t3:
             with st.container(border=True):
-                st.markdown('**V1.2.1 · Experiencia de usuario**');st.caption('Diseño global, mapa interactivo de galpones y flujo visual.')
+                st.markdown('**V1.2.3 · Experiencia de usuario y reporte operativo**');st.caption('Diseño global, tarjetas seleccionables, selección de toda la granja y exportación del seguimiento.')
                 st.markdown('**Siguiente · Conciliación del motor**');st.caption('Validar fórmulas de levante, primera y segunda etapa frente a los Excel y liquidaciones aprobadas.')
                 st.markdown('**V1.3 · Notificaciones y aprobaciones**');st.caption('Avisos corporativos, validaciones y consolidación de pagos.')
                 st.markdown('**V1.4 · Business Review**');st.caption('Indicadores gerenciales, históricos y análisis económico.')
