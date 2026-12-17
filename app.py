@@ -1793,6 +1793,49 @@ def automatic_notice146(svc,cfg,e,practice=False,transport=send14):
     result=dispatch14(svc,cfg,n['id'],transport=transport,notice=n)
     return ' · Correo '+MAIL_MODES146[notice_delivery146(n)['mode']].lower()+': '+result.lower()+'.'
 
+# Cierre explícito de etapas: el diario histórico conserva su semántica original.
+_event_close_prev=event
+_apply_close_prev=apply
+_checked_close_prev=checked_process
+
+def event(kind,entity,rev,u,farm,payload,eid=None):
+    if kind in ('COMPLETE','APPROVAL14'):payload={**payload,'requires_close':True}
+    return _event_close_prev(kind,entity,rev,u,farm,payload,eid)
+
+def checked_process(s,pid,expected,step,user):
+    pr=_checked_close_prev(s,pid,expected,step,user)
+    if pr.get('pending_close'):raise RuleError('La etapa ya está guardada. Envía el correo y cierra la actividad.')
+    return pr
+
+def apply(s,e):
+    kind=e['event_type']; payload=json.loads(e['payload_json']); pid=e['entity_id'];pr=s['processes'].get(pid)
+    if kind=='STAGE_CLOSE':
+        pending=(pr or {}).get('pending_close');n=s.get('notices14',{}).get((pending or {}).get('notice'))
+        if not pending or not n or n['state']!='Aceptado' or e['revision']!=pr['revision']+1 or e['farm']!=pr['farm'] or e['role'] not in ('admin',STEPS[len(pr['done'])][2]) or payload.get('notice')!=pending['notice']:raise RuleError('Cierre no autorizado o correo no aceptado.')
+        pr['done'].append(pending['record']);pr['revision']=e['revision'];pr.pop('pending_close');pr['status']='Pagado registrado' if len(pr['done'])==9 else 'En gestión';return
+    if kind in ('COMPLETE','APPROVAL14'):
+        if pr and pr.get('pending_close'):raise RuleError('Cierra la actividad anterior primero.')
+        if 'packed13' in payload:
+            dec=zlib.decompressobj();raw=dec.decompress(base64.b64decode(payload['packed13'],validate=True),2_000_001)
+            if len(raw)>2_000_000 or not dec.eof:raise RuleError('Registro comprimido inválido.')
+            payload=json.loads(raw)
+        _apply_close_prev(s,e)
+        if payload.get('requires_close'):
+            pr=s['processes'][pid];record=pr['done'].pop();pr['status']='En gestión';pr['pending_close']={'record':record,'notice':e['event_id']}
+        return
+    if pr and pr.get('pending_close') and kind in ('OBSERVE','REOPEN','CANCEL','NOT_APPLICABLE','PROCESS_ARCHIVE14'):raise RuleError('Existe una etapa guardada pendiente de cierre.')
+    _apply_close_prev(s,e)
+
+_Service_close_prev=Service
+class Service(_Service_close_prev):
+    def close_stage(self,pid,expected):
+        def build(s):
+            pr=s['processes'].get(pid)
+            if not pr or pr['revision']!=expected or not pr.get('pending_close'):raise RuleError('Actividad desactualizada.')
+            allow(self.user,pr['farm'],STEPS[len(pr['done'])][2])
+            return event('STAGE_CLOSE',pid,expected+1,self.user,pr['farm'],{'notice':pr['pending_close']['notice']})
+        return self.store.commit(build)
+
 if __name__ == "__main__" and sys.argv[1:] == ["--crear-usuario"]:
     crear_usuario_cli()
 elif __name__ == "__main__":
@@ -2543,18 +2586,20 @@ elif __name__ == "__main__":
     def stage_mail_ui(p):
         # Only the completion that produced the current process revision is eligible.
         # Never fall back to older notices, even for administrators.
-        completed=len(p['done'])
-        if not completed or p['status'] not in ('En gestión','Pagado registrado'):return
-        step=completed-1
-        ev=next((e for e in reversed(state['events']) if e['entity_id']==p['id'] and e['revision']==p['revision'] and e['event_type'] in ('COMPLETE','APPROVAL14')),None)
-        if not ev or json.loads(ev['payload_json']).get('step')!=step:return
-        nid=ev['event_id'];n=state.get('notices14',{}).get(nid)
-        if not n or n.get('activity')!=STEPS[step][1] or not (u['role']=='admin' or n.get('actor')==u['login']):return
+        pending=p.get('pending_close')
+        if not pending:return
+        step=len(p['done']);nid=pending['notice'];n=state.get('notices14',{}).get(nid)
+        if not n or not can_act(u,p['farm'],STEPS[step][2]):return
         with st.expander('Notificar actividad realizada por correo',expanded=True):
             st.markdown('**Actividad completada: '+STEPS[step][1]+'**')
             d=notice_delivery146(n);mode=d['mode'];cfg=email_config14()
             st.caption('Siguiente responsable: '+ROLES.get(n.get('next_role146',n['role']),'—')+' · '+MAIL_MODES146[mode])
-            if n['state']!='Pendiente':st.info('Estado del aviso: '+n['state']);return
+            if n['state']!='Pendiente':
+                st.info('Estado del aviso: '+n['state'])
+                if n['state']=='Aceptado':
+                    if st.button('Cerrar etapa y habilitar siguiente',key='close_'+nid,type='primary'):perform(lambda:svc.close_stage(p['id'],p['revision']),'Etapa cerrada.')
+                else:st.warning('El correo debe ser aceptado antes de cerrar. Consulta Correos para gestionar el reintento.')
+                return
             raw=st.text_area('Para (correos corporativos)',value='; '.join(d['recipients']),key='mail_to_'+nid)
             raw_cc=st.text_area('CC (con copia)',key='mail_cc_'+nid,placeholder='correo@donpollo.pe; otro@donpollo.pe')
             if mode=='prueba':st.caption('Prueba: se enviará a los correos que indiques, con asunto [PRUEBA] y sin adjuntos de personal.')
@@ -2562,7 +2607,7 @@ elif __name__ == "__main__":
             note=st.text_area('Mensaje adicional',max_chars=1000,key='mail_note_'+nid)
             attachments=[]
             step=next((j for j,v in enumerate(STEPS) if v[1]==n['activity']),-1)
-            if mode=='oficial' and step in (2,3,4,5,6,7,8) and len(p['done'])==step+1 and personal_enabled():
+            if mode=='oficial' and step in (2,3,4,5,6,7,8) and len(p['done'])==step and personal_enabled():
                 if st.checkbox('Adjuntar Excel confirmado de esta etapa',key='mail_att_'+nid):
                     try:
                         if step==2 and p.get('participants'):attachments=[(friendly_filename(p,'Participantes_confirmados'),xlsx_template('Participantes',p,state,period=p['participants']['period'],filled=True))]
@@ -2642,6 +2687,7 @@ elif __name__ == "__main__":
             original,label=activity_status145(p,i)
             css='done' if original=='done' else 'closed' if original=='closed' else 'waiting' if original=='locked' else 'running'
             state_label={'done':'Listo','running':'En proceso','waiting':'No realizado','closed':'Cerrado sin ejecutar'}[css]
+            if i==done and p.get('pending_close'):state_label='Pendiente de cierre'
             day=due(p['period'],i).strftime('%d/%m')
             number='✓' if css=='done' else str(i+1)
             aria=f'{i+1}. {name}, {state_label}, {label}. Responsable: {ROLES[STEPS[i][2]]}. Fecha prevista: {day}'
@@ -3229,8 +3275,10 @@ elif __name__ == "__main__":
                                     else:guide_steps=payroll_guide150()+guide_steps
                                 if guide_steps:tour150('activity:'+guide_key+('excel' if excel else ''),STEPS[i][1],guide_steps)
                                 else:tour150('readonly:'+guide_key,'Consultar avance',[step150('Selecciona el bono','Puedes consultar la actividad actual. Solo su perfil responsable o el administrador puede confirmarla.','exp_select')])
-                            payroll_context148(p,i)
-                            if can_do:
+                            if p.get('pending_close'):
+                                st.info('Información guardada · pendiente de notificación y cierre.')
+                            else:payroll_context148(p,i)
+                            if can_do and not p.get('pending_close'):
                                 if i in (0,1):lot_stage_ui15(p,i)
                                 elif i in (2,3,4):structured_step(p,i)
                                 elif not personal_enabled():
@@ -3249,7 +3297,7 @@ elif __name__ == "__main__":
                                                 else:st.error('Confirma tu decisión.')
                                         if i>=7:st.caption('BonoRepro registra la aprobación y constancia; no realiza transferencias.')
                                     except RuleError as ex:st.warning(str(ex))
-                            else:st.info('La confirmación de esta actividad corresponde a '+ROLES[STEPS[i][2]]+'.')
+                            elif not can_do:st.info('La confirmación de esta actividad corresponde a '+ROLES[STEPS[i][2]]+'.')
                         else:
                             tour150('finished:'+pid,'Expediente finalizado',[step150('Consultar el historial','El bono está cerrado. Abre Consultar para revisar su registro y trazabilidad.','exp_view146_')])
                             if p['status']=='Pagado registrado':st.success('Bono finalizado · Pago registrado.')
