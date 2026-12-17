@@ -430,15 +430,15 @@ def validate_attendance(s,pr,rows,start,end):
     month_range(start,end)
     source=pr.get('participants')
     if not source:raise RuleError('No hay participantes V1.2. Coordinación debe devolver la etapa de participantes.')
-    expected={(r['dni'],r['lot']) for r in source['rows']};seen=set();out=[]
+    expected={(r['dni'],r['lot']) for r in source['rows']};allowed={(d,l) for d,_ in expected for l in pr['lots']};seen=set();out=[]
     for i,r in enumerate(rows,2):
         code=dni(r.get('dni'),known={k[0] for k in expected});key=(code,r.get('lot'))
-        if key not in expected or key in seen:raise RuleError(f'Fila {i}: DNI/lote ajeno o duplicado.')
+        if key not in allowed or key in seen:raise RuleError(f'Fila {i}: DNI/lote ajeno o duplicado.')
         seen.add(key); f=numeric(r.get('faltas'),'Faltas computables',744,True);suggest,refs=suggested_absences(s,code,start,end);note=text(r.get('note'))
         if len(note)>250:raise RuleError('Sustento máximo 250 caracteres.')
         if (suggest is None or f!=suggest) and not note:note='Faltas verificadas por Gestión Humana en matriz de asistencia.'
         out.append({'dni':code,'lot':key[1],'faltas':f,'note':note,'suggested':suggest,'payroll_revisions':refs})
-    if seen!=expected:raise RuleError('Faltan participantes del expediente. No se aceptan registros parciales.')
+    if not expected.issubset(seen):raise RuleError('Faltan participantes del expediente. No se aceptan registros parciales.')
     return out
 
 
@@ -981,7 +981,7 @@ def calculate13(s,pr,records):
         if old['role']!=row['role']:raise RuleError('Cargo inconsistente en una asignación.')
         old['pct']+=dec13(row['pct'])
     att={(r['dni'],r['lot']):r['faltas'] for r in pr['attendance']['rows']}
-    if set(parts)!=set(att):raise RuleError('La asistencia no coincide con los participantes.')
+    if not set(parts).issubset(att):raise RuleError('La asistencia no coincide con los participantes.')
     if set(k[1] for k in parts)!=set(pr['lots']):raise RuleError('Hay lotes sin participantes confirmados.')
     workers=[];total_by={}
     for k,row in sorted(parts.items()):
@@ -1080,7 +1080,10 @@ def matrix13(kind,pr,s,period='',start='',end='',filled=False,blank=False,draft_
         for r in pr['participants']['rows']:
             v=persons.setdefault(r['dni'],[r['dni'],r['name'],*[0]*n,*[None]*n]);j=pr['lots'].index(r['lot']);v[2+j]+=r['pct']/100
             sr=saved.get((r['dni'],r['lot']),{});v[2+n+j]=sr.get('faltas')
-        for v in persons.values():sh.append(v)
+        for d,v in persons.items():
+            for j,l in enumerate(pr['lots']):
+                if (d,l) in saved:v[2+n+j]=saved[(d,l)]['faltas']
+            sh.append(v)
         dv=DataValidation(type='whole',operator='between',formula1=0,formula2=744,allow_blank=True);dv.showErrorMessage=True;sh.add_data_validation(dv);dv.add(f'{get_column_letter(3+n)}2:{get_column_letter(2+2*n)}{max(2,sh.max_row)}')
     sh.freeze_panes='E2' if ispart else 'C2';sh.auto_filter.ref=sh.dimensions
     for sheet in w:
@@ -1151,9 +1154,8 @@ def parse_matrix13(blob,kind,pr,s,period='',start='',end=''):
                     seen.add((d,l));out.append({'dni':d,'role':role,'lot':l,'galpon':'','pct':float(pct)})
                 else:
                     v=vals[2+len(codes)+j];note='';active=(d,l) in expected
-                    if not active:
-                        if v not in (None,''):numeric(v,'Faltas injustificadas',744,True)
-                        continue
+                    if v in (None,''):raise RuleError(f'Fila {i}: falta asistencia para DNI {d}, lote {codes[j]}. Ingresa 0 si corresponde.')
+                    if d not in known:raise RuleError(f'Fila {i}: DNI ajeno al expediente.')
                     if (d,l) in seen:raise RuleError('DNI/lote duplicado en asistencia.')
                     seen.add((d,l));out.append({'dni':d,'lot':l,'faltas':v,'note':note})
         return out
