@@ -1,4 +1,4 @@
-"""BonoRepro V1.5.1 | gestión por lote, aprobaciones y avisos corporativos.
+"""BonoRepro V1.6.0 | gestión por lote, aprobaciones y avisos corporativos.
 El diario es la única fuente de verdad. No se modifica ni borra el historial.
 """
 from __future__ import annotations
@@ -30,7 +30,8 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='1.5.1'
+VERSION144='1.6.0'
+EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
     import traceback
@@ -202,7 +203,12 @@ class SheetsStore:
                 if status in (401,403):raise StorageError('Google no autorizó la lectura. Revisa los permisos de la cuenta de servicio'+suffix+'.') from exc
                 if status==429:raise StorageError('Google alcanzó el límite temporal de consultas. Actualiza la vista más tarde; no se repitió ninguna escritura.') from exc
                 raise StorageError('No se pudo leer o verificar el registro en Google'+suffix+'. Actualiza la vista antes de repetir.') from exc
-    def events(self):
+    _cache={'t':0.0,'rows':None}
+    def events(self,fresh=False):
+        c=SheetsStore._cache
+        if not fresh and c['rows'] is not None and time.monotonic()-c['t']<EVENTS_TTL: return c['rows']
+        rows=self._read_events(); c['t']=time.monotonic(); c['rows']=rows; return rows
+    def _read_events(self):
         # A single values request reads both RT1 sheets. The catalogue and journal
         # headers are validated on every read; no metadata request is needed here.
         result=self._read_retry(lambda:self.book.values_batch_get(["'RT1_Granjas'","'RT1_Registro'"],params={'valueRenderOption':'UNFORMATTED_VALUE'})).get('valueRanges',[])
@@ -211,7 +217,7 @@ class SheetsStore:
         return read_rows(result[1].get('values',[]))
     def commit(self,builder):
         with self.lock:
-            s=replay(self.events()); e=builder(s); apply(s,e)
+            s=replay(self.events(True)); e=builder(s); apply(s,e)
             ref=e['event_id'][:8]
             meta=self._read_retry(self.sheets)
             if 'RT1_Registro' not in meta:raise StorageError('No se encontró RT1_Registro. No se realizó la escritura.')
@@ -221,7 +227,7 @@ class SheetsStore:
             except Exception as exc:
                 # Never repeat an append automatically, including when the API timed out.
                 try:
-                    events=self.events(); replay(events)
+                    events=self.events(True); replay(events)
                     if any(x==e for x in events): return e
                 except Exception: pass
                 status=getattr(getattr(exc,'response',None),'status_code',None) or getattr(exc,'code',None)
@@ -231,7 +237,7 @@ class SheetsStore:
                 else: msg='No se confirmó el guardado. Actualiza el registro antes de intentar de nuevo.'
                 raise StorageError(f'{msg} Referencia {ref}. No se reenvió automáticamente.') from exc
             try:
-                confirmed=self.events(); replay(confirmed)
+                confirmed=self.events(True); replay(confirmed)
                 if any(x==e for x in confirmed): return e
             except StorageError as exc:
                 raise StorageError(f'Google respondió al guardado, pero no se pudo verificar el registro. Actualiza la vista. Referencia {ref}.') from exc
@@ -2337,7 +2343,7 @@ elif __name__ == "__main__":
         lock,attempts=login_attempts(); login=text(login).lower(); u=users.get(login); key=login if u else '__unknown__'
         with lock:
             n,until,last=attempts.get(key,(0,0,0)); tick=time.monotonic()
-            if tick<until: return None
+            if tick<until: return 'LOCKED'
             if tick-last>600:n=0
             if verify_password(password,u['password_hash'] if u else '0'*32+':'+'0'*64) and u:
                 attempts.pop(key,None);return {'login':login,'fingerprint':fingerprint(u),'last':tick}
@@ -2345,6 +2351,23 @@ elif __name__ == "__main__":
 
     def clear_session():
         for k in list(st.session_state): del st.session_state[k]
+
+    LOGIN_CSS='''<style>
+    [data-testid="stToolbar"],[data-testid="stDecoration"],[data-testid="manage-app-button"],.stAppDeployButton,footer{display:none!important}
+    [data-testid="stHeader"]{background:transparent!important;border-bottom:0!important;box-shadow:none!important}
+    [data-testid="stAppViewContainer"],[data-testid="stMain"]{background:radial-gradient(1100px 600px at 15% 0%,#dbe8f5 0%,transparent 60%),radial-gradient(900px 520px at 100% 100%,#fde6d4 0%,transparent 55%),#edf2f6!important}
+    [data-testid="stMainBlockContainer"]{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;padding:1.2rem 1.2rem calc(1.2rem + 28px)!important;box-sizing:border-box}
+    [data-testid="stMainBlockContainer"]>[data-testid="stVerticalBlock"]{flex:1;width:100%;justify-content:center}
+    .st-key-login_shell{width:min(440px,100%);margin:0 auto;background:#fff;border:1px solid var(--line);border-top:4px solid var(--orange);border-radius:18px;padding:30px 30px 22px!important;box-shadow:0 22px 55px #07345e24;gap:.2rem}
+    .st-key-login_shell .brand{justify-content:center;align-items:center;margin:0 0 14px}
+    .st-key-login_shell .brand strong,.st-key-login_shell .brand small{text-align:left}
+    .lg-welcome{text-align:center;margin:0 0 16px;padding-bottom:14px;border-bottom:1px solid var(--line)}
+    .lg-welcome h1{margin:0!important;padding:0!important;color:var(--blue)!important;font-size:1.9rem!important;font-weight:780;letter-spacing:-.04em}
+    .lg-welcome p{margin:4px 0 0;color:var(--muted);font-size:.9rem}
+    .st-key-login_shell [data-testid="stForm"],.st-key-login_shell [data-testid="stForm"]>*,.st-key-login_shell [data-testid="stVerticalBlockBorderWrapper"]{border:0!important;box-shadow:none!important;background:transparent!important}.st-key-login_shell [data-testid="stForm"]{padding:0!important}
+    .st-key-login_shell button[kind="primaryFormSubmit"],.st-key-login_shell button[data-testid="stBaseButton-primaryFormSubmit"]{min-height:2.8rem;font-size:1rem;background:linear-gradient(120deg,#0d5a9e,#07345e);border:0;color:#fff;margin-top:.3rem}
+    .lg-foot{text-align:center;color:#7a8da0;font-size:.72rem;letter-spacing:.05em;margin-top:.9rem}
+    </style>'''
 
     def gate():
         if DEMO:
@@ -2360,15 +2383,18 @@ elif __name__ == "__main__":
         if user and state.get('fingerprint')==fingerprint(user) and time.monotonic()-state.get('last',0)<1800:
             state['last']=time.monotonic();return user
         if state: clear_session()
-        a,b,c=st.columns([1,1.4,1]);
-        with b:
-            brand();hero('Bienvenido','Gestión de bonos de reproductoras');
-            with st.form('login',clear_on_submit=True):
-                login=st.text_input('Usuario');pwd=st.text_input('Contraseña',type='password');submit=st.form_submit_button('Ingresar',type='primary',use_container_width=True)
+        st.markdown(LOGIN_CSS,unsafe_allow_html=True)
+        with st.container(key='login_shell'):
+            brand()
+            st.markdown('<div class="lg-welcome"><h1>Bienvenido</h1><p>Gestión de bonos de reproductoras</p></div>',unsafe_allow_html=True)
+            with st.form('login',clear_on_submit=False,border=False):
+                login=st.text_input('Usuario',placeholder='Tu usuario corporativo');pwd=st.text_input('Contraseña',type='password',placeholder='••••••••');submit=st.form_submit_button('Ingresar',type='primary',use_container_width=True)
             if submit:
                 ident=authenticate(users,login,pwd)
-                if ident: st.session_state.rt_identity=ident;st.rerun()
+                if ident=='LOCKED': st.warning('Demasiados intentos fallidos. Espera 30 segundos e inténtalo de nuevo.')
+                elif ident: st.session_state.rt_identity=ident;st.rerun()
                 else: st.error('No se pudo ingresar. Verifica tus datos o inténtalo más tarde.')
+            st.markdown('<div class="lg-foot">Acceso corporativo · Don Pollo</div>',unsafe_allow_html=True)
         st.stop()
 
     u=gate()
