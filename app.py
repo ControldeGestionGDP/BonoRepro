@@ -3013,15 +3013,26 @@ elif __name__ == "__main__":
                     try:
                         incoming=parse_template(completed.getvalue(),'Participantes',p,state,period=period)
                         expected={r['DNI'] for r in updated}
-                        if {r['dni'] for r in incoming}!=expected:raise RuleError('El Excel debe incluir participación para todos los DNI seleccionados, sin agregar otros. Retira primero de la matriz a quienes no participaron.')
-                        valid=validate_participants145(state,p,incoming,period)
-                        grouped={}
-                        for r in valid:
-                            person=master[r['dni']];k=(r['dni'],r['role'])
-                            row=grouped.setdefault(k,dict(zip(cols,[r['dni'],person['name'],person['role'],r['role'],*[None]*len(p['lots'])])))
-                            row[cols[4+p['lots'].index(r['lot'])]]=r['pct']
-                        draft['undo']=[dict(r) for r in updated];draft['rows']=list(grouped.values());draft['epoch']+=1
-                        st.session_state[draftkey+'_excel_ok']=True;st.rerun()
+                        received={r['dni'] for r in incoming}
+                        missing=expected-received; extra=received-expected
+                        if missing or extra:
+                            st.error(f'Hay {len(missing)+len(extra)} trabajadores con observaciones. No se modificó la matriz.')
+                            observations=[]
+                            for code in sorted(missing):
+                                observations.append({'DNI':code,'Nombre':master.get(code,{}).get('name','No disponible'),'Observación':'Sin participación positiva en Excel o DNI ausente','Cómo corregir':'Completa al menos un porcentaje mayor a 0% o retira al trabajador si no participó.'})
+                            for code in sorted(extra):
+                                observations.append({'DNI':code,'Nombre':master.get(code,{}).get('name','No encontrado en planilla'),'Observación':'DNI no seleccionado en la matriz','Cómo corregir':'Corrige el DNI en Excel o agrega primero al trabajador en la aplicación.'})
+                            st.dataframe(pd.DataFrame(observations),hide_index=True,use_container_width=True)
+                            st.caption(f'{len(missing)} sin participación válida · {len(extra)} adicionales. Corrige el Excel y vuelve a subirlo.')
+                        else:
+                            valid=validate_participants145(state,p,incoming,period)
+                            grouped={}
+                            for r in valid:
+                                person=master[r['dni']];k=(r['dni'],r['role'])
+                                row=grouped.setdefault(k,dict(zip(cols,[r['dni'],person['name'],person['role'],r['role'],*[None]*len(p['lots'])])))
+                                row[cols[4+p['lots'].index(r['lot'])]]=r['pct']
+                            draft['undo']=[dict(r) for r in updated];draft['rows']=list(grouped.values());draft['epoch']+=1
+                            st.session_state[draftkey+'_excel_ok']=True;st.rerun()
                     except (RuleError,ValueError,KeyError,TypeError) as ex:st.error(str(ex))
                 if st.session_state.pop(draftkey+'_excel_ok',False):st.success('Matriz actualizada. Revisa y confirma participantes para guardar el registro.')
             if 'undo' in draft and st.button('Deshacer última importación de Excel',key='part_undo_'+draftkey):
