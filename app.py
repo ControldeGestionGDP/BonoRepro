@@ -3180,7 +3180,17 @@ elif __name__ == "__main__":
             source=p['participants']; assignments=source['rows']
             st.caption(f'Participantes recuperados automáticamente de Producción · planilla de referencia {source["period"]}. No necesitas volver a registrar personal.')
             a,b=st.columns(2);a.metric('Trabajadores',len({r['dni'] for r in assignments}));b.metric('Lotes',len({r['lot'] for r in assignments}))
-            st.dataframe([{'DNI':r['dni'],'Nombre':r['name'],'Cargo bono':r['role'],'Lote':lots[r['lot']]['code'],'Participación %':r['pct']} for r in assignments],hide_index=True,use_container_width=True)
+            # Vista matricial: una fila por DNI, sin alterar los registros por lote.
+            matrix={}; roles_by_dni={}
+            pct_cols=[f'% Lote {lots[l]["code"]}' for l in p['lots']]
+            for r in assignments:
+                dni=r['dni']; row=matrix.setdefault(dni,{'DNI':dni,'Nombre':r['name'],'Cargo bono':'',**dict.fromkeys(pct_cols,0.0)})
+                roles_by_dni.setdefault(dni,{}).setdefault(r['role'],[]).append(lots[r['lot']]['code'])
+                row[f'% Lote {lots[r["lot"]]["code"]}']+=float(r['pct'])
+            for dni,row in matrix.items():
+                roles=roles_by_dni[dni]
+                row['Cargo bono']=next(iter(roles)) if len(roles)==1 else ' · '.join(f'{role} ({", ".join(dict.fromkeys(codes))})' for role,codes in roles.items())
+            st.dataframe(list(matrix.values()),hide_index=True,use_container_width=True,column_config={c:st.column_config.NumberColumn(c,format='%.2f%%') for c in pct_cols})
             st.caption('Define el intervalo real de asistencia. Completa las faltas verificadas en el Excel; la planilla de participantes no acredita faltas de otros meses.')
             a,b=st.columns(2);start=a.text_input('Mes inicial (AAAA-MM)',p['period'],key='att_start_'+key);end=b.text_input('Mes final (AAAA-MM)',p['period'],key='att_end_'+key)
             try:months=month_range(start,end)
@@ -3192,7 +3202,11 @@ elif __name__ == "__main__":
             if upload:
                 try:
                     rows=parse_template(upload.getvalue(),'Asistencia',p,state,start=start,end=end);valid=validate_attendance(state,p,rows,start,end);st.success(f'{len(valid)} registros de asistencia validados.')
-                    st.dataframe([{'DNI':r['dni'],'Lote':lots[r['lot']]['code'],'Faltas injustificadas':r['faltas']} for r in valid],hide_index=True,use_container_width=True)
+                    absence_cols=[f'Faltas {lots[l]["code"]}' for l in p['lots']]
+                    preview={dni:{**row,**dict.fromkeys(absence_cols,None)} for dni,row in matrix.items()}
+                    for r in valid:
+                        if r['dni'] in preview:preview[r['dni']][f'Faltas {lots[r["lot"]]["code"]}']=r['faltas']
+                    st.dataframe(list(preview.values()),hide_index=True,use_container_width=True,column_config={**{c:st.column_config.NumberColumn(c,format='%.2f%%') for c in pct_cols},**{c:st.column_config.NumberColumn(c,format='%d') for c in absence_cols}})
                     confirmed=st.checkbox('Confirmo que las faltas computables corresponden al intervalo real del bono y han sido verificadas por Gestión Humana.',key='ca_'+key+'_'+hashlib.sha256(upload.getvalue()).hexdigest()[:12])
                     if st.button('03 · Confirmar asistencia',type='primary',disabled=not confirmed,key='sa_'+key):perform(lambda:svc.submit_attendance(p['id'],p['revision'],start,end,rows),'Asistencia confirmada. Control de Gestión puede continuar.')
                 except RuleError as ex:st.error(str(ex))
@@ -3532,4 +3546,3 @@ elif __name__ == "__main__":
                             if st.form_submit_button('Reabrir aviso',use_container_width=True):
                                 if ok:perform(lambda:svc.mail_event14(nid,n['revision'],'MAIL_RETRY14',{'evidence':why},True),'Aviso habilitado para nuevo intento.')
                                 else:st.warning('Verifica el envío antes de repetir.')
-
