@@ -1043,7 +1043,7 @@ class Service(_Service13_prev):
 _xlsx12=xlsx_template
 _parse12=parse_template
 
-def matrix13(kind,pr,s,period='',start='',end='',filled=False,blank=False):
+def matrix13(kind,pr,s,period='',start='',end='',filled=False,blank=False,draft_rows=None):
     from openpyxl import Workbook
     from openpyxl.styles import Font,PatternFill,Alignment
     from openpyxl.utils import get_column_letter
@@ -1054,7 +1054,10 @@ def matrix13(kind,pr,s,period='',start='',end='',filled=False,blank=False):
     for a,b in [('Expediente',pr['id']),('Revision',pr['revision']),('Tipo',kind),('Periodo maestro',period),('Version fuente',version),('Inicio',start),('Fin',end),('Formato','BR13')]:meta.append([a,b])
     if ispart:
         sh.append(['DNI','NOMBRE','CARGO PLANILLA','CARGO BONO',*[f'% Lote {c}' for c in codes]])
-        if filled:
+        if draft_rows is not None:
+            for r in draft_rows:
+                sh.append([r['DNI'],r['Nombre'],r['Cargo planilla'],r['Cargo bono'],*[None if r.get(f'% Lote {c}') is None else float(r[f'% Lote {c}'])/100 for c in codes]])
+        elif filled:
             persons={}
             for r in pr['participants']['rows']:
                 # Permite conservar cambios de cargo por lote en registros anteriores.
@@ -2944,6 +2947,25 @@ elif __name__ == "__main__":
             edited=st.data_editor(frame,disabled=cols[:3],column_config=config,hide_index=True,use_container_width=True,key='part_editor_'+draftkey+str(epoch))
             updated=edited.astype(object).where(pd.notna(edited),None).to_dict('records')
             st.session_state[pendingkey]={'epoch':epoch,'rows':updated}
+            with st.expander('Completar participación en Excel',expanded=True):
+                st.caption('Descarga únicamente los participantes seleccionados, con sus cargos y porcentajes actuales. Completa los porcentajes en Excel (ej. 75%) y vuelve a subir el archivo.')
+                st.download_button('01 · Descargar matriz precargada',matrix13('Participantes',p,state,period=period,draft_rows=updated),file_name=f'{p["id"]}_Matriz_participantes.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='part_export_selected_'+draftkey)
+                completed=st.file_uploader('02 · Subir matriz completada',type=['xlsx'],key='part_replace_upload_'+draftkey+str(epoch))
+                if completed and st.button('03 · Validar y actualizar matriz',key='part_replace_'+draftkey):
+                    try:
+                        incoming=parse_template(completed.getvalue(),'Participantes',p,state,period=period)
+                        expected={r['DNI'] for r in updated}
+                        if {r['dni'] for r in incoming}!=expected:raise RuleError('El Excel debe incluir participación para todos los DNI seleccionados, sin agregar otros. Retira primero de la matriz a quienes no participaron.')
+                        valid=validate_participants145(state,p,incoming,period)
+                        grouped={}
+                        for r in valid:
+                            person=master[r['dni']];k=(r['dni'],r['role'])
+                            row=grouped.setdefault(k,dict(zip(cols,[r['dni'],person['name'],person['role'],r['role'],*[None]*len(p['lots'])])))
+                            row[cols[4+p['lots'].index(r['lot'])]]=r['pct']
+                        draft['undo']=[dict(r) for r in updated];draft['rows']=list(grouped.values());draft['epoch']+=1
+                        st.session_state[draftkey+'_excel_ok']=True;st.rerun()
+                    except (RuleError,ValueError,KeyError,TypeError) as ex:st.error(str(ex))
+                if st.session_state.pop(draftkey+'_excel_ok',False):st.success('Matriz actualizada. Revisa y confirma participantes para guardar el registro.')
             with st.expander('Asignación masiva por grupos',expanded=True):
                 group=st.selectbox('Filtrar por cargo bono',['Todos','Sin asignar']+allowed,key='part_group_'+draftkey)
                 eligible=[i for i,r in enumerate(updated) if group=='Todos' or (group=='Sin asignar' and not r['Cargo bono']) or r['Cargo bono']==group]
