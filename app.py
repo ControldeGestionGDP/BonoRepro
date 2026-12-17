@@ -1,4 +1,4 @@
-"""BonoRepro V1.8.0 | gestión por lote, aprobaciones y avisos corporativos.
+"""BonoRepro V1.9.0 | gestión por lote, aprobaciones y avisos corporativos.
 El diario es la única fuente de verdad. No se modifica ni borra el historial.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='1.8.0'
+VERSION144='1.9.0'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -2562,6 +2562,143 @@ class Service(_Service18_prev):
             return checked_event('LEVANTE_DRAFT18',pid,expected+1,self.user,pr['farm'],{'records':draft_snapshot18(pr,s,records)})
         return self.store.commit(build)
 
+# ---------- V1.9: rectificación puntual, sin reabrir fuentes productivas ----------
+import copy
+
+RECTIFY19='RECTIFY19'
+
+def rectify_guard19(s,pr):
+    if not pr or pr['status']!='En gestión':raise RuleError('Solo se rectifican bonos activos. Los pagados y cerrados están protegidos.')
+    i=len(pr['done'])
+    if i>=9 or (i==8 and pr.get('pending_close')) or '8' in pr.get('approvals14',{}):
+        raise RuleError('Ya se registró una constancia de pago. No se permite rectificar.')
+    if not pr.get('participants') or i<2 or pr.get('reopen_backup'):
+        raise RuleError('Primero registra o recupera la información de participantes.')
+    if pr.get('calculation') or (i>=5 and not pr.get('calc13')):
+        raise RuleError('Este cálculo histórico no dispone de entradas conciliadas para una rectificación automática.')
+    if any(n['pid']==pr['id'] and n['state'] in ('En envío','Incierto') for n in s.get('notices14',{}).values()):
+        raise RuleError('Existe un correo en envío o incierto. Resuelve su estado antes de rectificar.')
+
+def rectify_master19(s,pr):
+    p=pr['participants']
+    v=next((v for v in s.get('payrolls',{}).get(p['period'],[]) if v['revision']==p['master_revision']),None)
+    if not v:raise RuleError('No está disponible la versión original de la planilla.')
+    return v
+
+def rectify_plan19(s,pr,code,assignments,absences,why,rev):
+    rectify_guard19(s,pr)
+    why=clean(why,'Sustento de rectificación',500)
+    code=dni(code);master=rectify_master19(s,pr)
+    # Validate against the frozen payroll version, not a newer upload.
+    frozen={**s,'payrolls':{**s['payrolls'],pr['participants']['period']:[master]}}
+    people={r['dni']:r for r in master['rows']}
+    if code not in people:raise RuleError('El DNI no pertenece a la planilla histórica del bono.')
+    before=pr['participants']['rows'];old=[r for r in before if r['dni']==code]
+    incoming=[{'dni':code,'lot':r['lot'],'galpon':r.get('galpon',''),'role':r['role'],'pct':r['pct']} for r in assignments]
+    # Preserve identity fields of unchanged confirmed rows.
+    checked=validate_participants145(frozen,pr,[r for r in before if r['dni']!=code]+incoming,pr['participants']['period'])
+    new=[r for r in checked if r['dni']==code]
+    def sortrows(rows):return sorted(rows,key=lambda r:(r['lot'],r.get('galpon','')))
+    def values(rows):return [(r['lot'],r.get('galpon',''),r['role'],r['pct']) for r in sortrows(rows)]
+    pchanged=values(old)!=values(new)
+    if not pchanged:new=old
+    else:
+        # Retain original names/planilla role for existing assignments; only new ones use the frozen source.
+        oldmap={(r['lot'],r.get('galpon','')):r for r in old}
+        new=[{**r,**{k:oldmap[(r['lot'],r.get('galpon',''))][k] for k in ('name','payroll_role')}} if (r['lot'],r.get('galpon','')) in oldmap else r for r in new]
+    result=copy.deepcopy(pr)
+    if pchanged:
+        remaining=iter(new); rows=[]
+        # Keep unrelated workers and their order exactly.
+        for r in before:
+            if r['dni']!=code:rows.append(r)
+            else:
+                nxt=next(remaining,None)
+                if nxt is not None:rows.append(nxt)
+        rows.extend(remaining)
+        result['participants']={**pr['participants'],'rows':rows,'revision':rev}
+    oldatt=[];newatt=[];achanged=False
+    if pr.get('attendance'):
+        a=pr['attendance']; oldatt=[r for r in a['rows'] if r['dni']==code]
+        oldmap={r['lot']:r for r in oldatt}; oldlots={r['lot'] for r in old}; newlots={r['lot'] for r in new}
+        if set(absences)!=newlots:raise RuleError('Confirma las faltas de todos los lotes asignados.')
+        for lot in sorted(newlots):
+            f=numeric(absences[lot],'Faltas computables',744,True)
+            if lot in oldmap and oldmap[lot]['faltas']==f:newatt.append(oldmap[lot])
+            else:
+                suggest,refs=suggested_absences(s,code,a['start'],a['end'])
+                newatt.append({'dni':code,'lot':lot,'faltas':f,'note':why[:250],'suggested':suggest,'payroll_revisions':refs})
+        # Preserve historical optional attendance cells not tied to a removed assignment.
+        if newlots:newatt.extend(r for r in oldatt if r['lot'] not in oldlots|newlots)
+        achanged=sorted(oldatt,key=lambda r:r['lot'])!=sorted(newatt,key=lambda r:r['lot'])
+        if achanged or pchanged:
+            combined=[r for r in a['rows'] if r['dni']!=code]+newatt
+            validate_attendance(s,result,combined,a['start'],a['end'])
+            result['attendance']={**a,'rows':combined if achanged else a['rows'],'revision':rev,'participant_revision':result['participants']['revision']}
+    elif absences:raise RuleError('La asistencia aún no se ha registrado. Regístrala en su etapa.')
+    if not pchanged and not achanged:raise RuleError('No hay cambios que rectificar.')
+    prior=None;after=None
+    records=pr.get('calc13',{}).get('records')
+    if records:
+        prior=calculate13(s,pr,records);after=calculate13(s,result,records)
+        if prior['blocked'] or after['blocked'] or prior['net']!=pr['calc13']['net']:
+            raise RuleError('La propuesta de origen no está conciliada.')
+        result['calc13']={**pr['calc13'],'net':after['net'],'participant_revision':result['participants']['revision'],'attendance_revision':result['attendance']['revision'],'revision':rev}
+    def total(c):return next((r['net'] for r in c['totals'] if r['dni']==code),0) if c else None
+    summary={'dni':code,'name':people[code]['name'],'evidence':why,'participants_before':old,'participants_after':new,'attendance_before':oldatt,'attendance_after':newatt,'worker_before':total(prior),'worker_after':total(after),'net_before':prior['net'] if prior else None,'net_after':after['net'] if after else None,'invalidated_approvals':copy.deepcopy(pr.get('approvals14',{})) if records else {},'previous_done':copy.deepcopy(pr['done']),'previous_pending':copy.deepcopy(pr.get('pending_close')),'previous_observation':copy.deepcopy(pr.get('observation')),'previous_calc':copy.deepcopy(pr.get('calc13'))}
+    # If a frozen calculation exists, preserve its productive inputs and all steps 0–3.
+    # Only the corrected calculation notice and the downstream approvals must be repeated.
+    i=len(pr['done']);pending=pr.get('pending_close')
+    notice_step=4 if records else i if pending else None
+    if records:
+        if i<4:raise RuleError('El cálculo no está en una etapa consistente.')
+        result['done']=result['done'][:4]
+        result['approvals14']={}
+        result['observation']=None
+    result['revision']=rev
+    return result,summary,notice_step
+
+_apply19_prev=apply
+def apply(s,e):
+    if e['event_type']!=RECTIFY19:return _apply19_prev(s,e)
+    p=json.loads(e['payload_json']);pr=s['processes'].get(e['entity_id'])
+    if not pr or e['farm']!=pr['farm'] or e['revision']!=pr['revision']+1 or not e['actor'] or e['role'] not in ('admin','coordinador_cg') or dt.datetime.fromisoformat(e['timestamp']).tzinfo is None:
+        raise RuleError('Rectificación no autorizada o desactualizada.')
+    updated,audit,step=rectify_plan19(s,pr,p['dni'],p['assignments'],p['absences'],p['evidence'],e['revision'])
+    if p.get('net_before')!=audit['net_before'] or p.get('net_after')!=audit['net_after'] or p.get('worker_after')!=audit['worker_after']:
+        raise RuleError('La vista previa del recálculo cambió.')
+    s['processes'][pr['id']]=updated
+    audit.update(actor=e['actor'],role=e['role'],at=e['timestamp'],revision=e['revision'],event=e['event_id'],superseded_notices=[])
+    if step is not None:
+        # Every previous approval/notice remains in the journal. Obsolete notices cannot be sent again.
+        for n in s.get('notices14',{}).values():
+            if n['pid']!=pr['id']:continue
+            ns=next((j for j,v in enumerate(STEPS) if v[1]==n.get('activity')),-1)
+            if n['id']==(pr.get('pending_close') or {}).get('notice') or ns>=step:
+                audit['superseded_notices'].append({'id':n['id'],'state':n['state'],'activity':n.get('activity')})
+                n['superseded19']=e['event_id']
+                if n['state'] in ('Pendiente','Rechazado'):n['state']='Cancelado';n['revision']+=1
+        updated.pop('pending_close',None)
+        record={'step':step,'actor':e['actor'],'role':e['role'],'at':e['timestamp'],'evidence':'Rectificación: '+p['evidence']}
+        updated['done'].append(record)
+        notice14(s,{**e,'event_type':'COMPLETE'},{'step':step})
+        n=s['notices14'][e['event_id']]
+        n.update(action='Rectificación registrada',completed146=len(updated['done']),process_status146='En gestión',next_role146=STEPS[step+1][2],delivery146=snapshot_delivery146(mail_policy146(s)))
+        updated['done'].pop()
+        updated['pending_close']={'record':record,'notice':e['event_id']}
+    updated.setdefault('rectifications19',[]).append(audit)
+
+_Service19_prev=Service
+class Service(_Service19_prev):
+    def rectify19(self,pid,expected,code,assignments,absences,why):
+        def build(s):
+            pr=s['processes'].get(pid)
+            if not pr or pr['revision']!=expected:raise RuleError('El bono cambió. Actualiza y revisa los nuevos importes.')
+            allow(self.user,pr['farm'],'coordinador_cg')
+            _,audit,_=rectify_plan19(s,pr,code,assignments,absences,why,expected+1)
+            return checked_event(RECTIFY19,pid,expected+1,self.user,pr['farm'],{'dni':code,'assignments':assignments,'absences':absences,'evidence':audit['evidence'],'net_before':audit['net_before'],'net_after':audit['net_after'],'worker_after':audit['worker_after']})
+        return self.store.commit(build)
+
 if __name__ == "__main__" and sys.argv[1:] == ["--crear-usuario"]:
     crear_usuario_cli()
 elif __name__ == "__main__":
@@ -3329,7 +3466,7 @@ elif __name__ == "__main__":
             raw=st.text_area('Para (correos corporativos)',value='; '.join(d['recipients']),key='mail_to_'+nid)
             raw_cc=st.text_area('CC (con copia)',key='mail_cc_'+nid,placeholder='correo@donpollo.pe; otro@donpollo.pe')
             if mode=='prueba':st.caption('Prueba: se enviará a los correos que indiques, con asunto [PRUEBA] y sin adjuntos de personal.')
-            subject=st.text_input('Asunto',value=f"BonoRepro | {n['activity']} | {n['farm']} | {mail_period146(n['period'])}",max_chars=180,key='mail_sub_'+nid)
+            subject=st.text_input('Asunto',value=f"BonoRepro | {'Rectificación · ' if n.get('action')=='Rectificación registrada' else ''}{n['activity']} | {n['farm']} | {mail_period146(n['period'])}",max_chars=180,key='mail_sub_'+nid)
             note=st.text_area('Mensaje adicional',max_chars=1000,key='mail_note_'+nid)
             attachments=[]
             step=next((j for j,v in enumerate(STEPS) if v[1]==n['activity']),-1)
@@ -3624,6 +3761,86 @@ elif __name__ == "__main__":
             else:st.info('Todavía no hay una planilla de referencia. Puedes importar la última disponible aquí.')
             st.caption(caption)
             payroll_import145()
+
+    def rectify_ui19(p):
+        st.subheader('Rectificación puntual del bono')
+        st.caption('Corrige un trabajador sin volver a cargar la planilla, la asistencia ni los indicadores productivos. Solo se modifican los datos seleccionados.')
+        try:
+            rectify_guard19(state,p)
+            master=rectify_master19(state,p)
+        except RuleError as ex:st.warning(str(ex));return
+        tag=p['id']+'_'+str(p['revision'])
+        people={r['dni']:r for r in master['rows']}
+        existing={r['dni'] for r in p['participants']['rows']}
+        mode=st.radio('Trabajador', ['Modificar / retirar participante','Agregar trabajador'],horizontal=True,key='rect_mode_'+tag)
+        codes=sorted(existing if mode.startswith('Modificar') else set(people)-existing,key=lambda k:(people.get(k,{}).get('name',''),k))
+        if not codes:st.info('No hay trabajadores disponibles en esta selección.');return
+        code=st.selectbox('Buscar por DNI o nombre',codes,format_func=lambda k:k+' · '+people.get(k,{}).get('name',''),key='rect_dni_'+tag+mode)
+        if code not in people:st.warning('El DNI no figura en la planilla original.');return
+        key=tag+'_'+code
+        old=[r for r in p['participants']['rows'] if r['dni']==code]
+        roles=[r for r in BONUS_ROLES if all(r in BONUS_FACTORS[factor_table(p['type'])][g] for g in ('ROSS','COBB'))]
+        available=[k for k in p['lots'] if k not in {r['lot'] for r in old}]
+        added=st.multiselect('Agregar participación en lotes',available,format_func=lambda k:lots[k]['code'],key='rect_lots_'+key)
+        defaults=old+[{'lot':k,'galpon':'','role':ROLE_SUGGEST.get(norm(people[code]['role']),'') ,'pct':0.0} for k in added]
+        if not defaults:st.info('Selecciona los lotes en los que participa el trabajador.');return
+        retire=st.checkbox('Retirar completamente al trabajador del bono',key='rect_remove_'+key,disabled=not old)
+        bulk=st.checkbox('Asignar un mismo cargo a todos sus lotes',key='rect_bulk_'+key,disabled=retire)
+        selected_role=st.selectbox('Cargo corregido',roles,index=None,placeholder='Selecciona el cargo',key='rect_role_'+key) if bulk and not retire else None
+        assignments=[]
+        if not retire:
+            for j,r in enumerate(defaults):
+                rid=key+'_'+r['lot']+'_'+r.get('galpon','')
+                a,b,c,d=st.columns([1.2,2,1.2,0.85],vertical_alignment='bottom')
+                with a:st.write('**Lote '+lots[r['lot']]['code']+'**');st.caption(r.get('galpon') or 'Por lote')
+                with b:role=st.selectbox('Cargo bono',roles,index=roles.index(r['role']) if r['role'] in roles else None,key='rect_r_'+rid,disabled=bulk)
+                with c:pct=st.number_input('Participación %',min_value=0.0,max_value=100.0,value=float(r['pct']),step=1.0,format='%.4f',key='rect_p_'+rid)
+                with d:remove=st.checkbox('Retirar lote',key='rect_del_'+rid)
+                if not remove:assignments.append({'lot':r['lot'],'galpon':r.get('galpon',''),'role':selected_role if bulk else role,'pct':pct})
+        absences={}
+        if p.get('attendance') and assignments:
+            st.markdown('**Faltas confirmadas por lote**')
+            oldatt={r['lot']:r['faltas'] for r in p['attendance']['rows'] if r['dni']==code}
+            for k in p['lots']:
+                if k in {r['lot'] for r in assignments}:
+                    absences[k]=st.number_input('Faltas · Lote '+lots[k]['code'],min_value=0,max_value=744,value=oldatt.get(k),step=1,key='rect_f_'+key+'_'+k,placeholder='Indica las faltas')
+        elif not p.get('attendance'):st.info('La asistencia todavía no está registrada. Se completará en su etapa correspondiente.')
+        why=st.text_area('Motivo / sustento obligatorio',max_chars=500,key='rect_reason_'+key)
+        if not why.strip():st.info('Indica el motivo para visualizar el recálculo y confirmar.');return
+        try:
+            _,a,step=rectify_plan19(state,p,code,assignments,absences,why,p['revision']+1)
+        except RuleError as ex:st.warning(str(ex));return
+        if a['net_after'] is not None:
+            x,y,z=st.columns(3)
+            x.metric('Bono anterior',f"S/ {a['worker_before']:,.2f}")
+            y.metric('Bono corregido',f"S/ {a['worker_after']:,.2f}",delta=f"S/ {a['worker_after']-a['worker_before']:,.2f}",delta_color='off')
+            z.metric('Total nuevo del expediente',f"S/ {a['net_after']:,.2f}",delta=f"S/ {a['net_after']-a['net_before']:,.2f}",delta_color='off')
+            st.warning('Se conserva la información productiva y las etapas previas. Se requiere notificar y cerrar el cálculo corregido antes de validar nuevamente.')
+        else:st.info('Se conserva el avance actual; el cálculo económico utilizará la información corregida.')
+        if a['invalidated_approvals']:st.warning('Aprobaciones que perderán vigencia: '+', '.join(STEPS[int(k)][1] for k in sorted(a['invalidated_approvals'])))
+        confirm=st.checkbox('Confirmo los cambios, el sustento y los importes mostrados.',key='rect_confirm_'+key+'_'+hashlib.sha256(json.dumps([assignments,absences,why],sort_keys=True).encode()).hexdigest()[:16])
+        if st.button('Guardar rectificación',type='primary',disabled=not confirm,key='rect_save_'+key):
+            perform(lambda:svc.rectify19(p['id'],p['revision'],code,assignments,absences,why),'Rectificación guardada. Se conserva el historial.')
+
+    def rectify_history19(p):
+        if not p.get('rectifications19'):return
+        if not personal_enabled() or u['role'] not in ('admin','coordinador_cg','gh','asistente_cg','jefe_prod','gg'):return
+        st.subheader('Rectificaciones del bono')
+        for a in reversed(p['rectifications19']):
+            with st.expander(f"Rev. {a['revision']} · {a['name']} · {a['at'][:10]}"):
+                st.caption(a['actor']+' · '+ROLES.get(a['role'],a['role']))
+                st.write(a['evidence'])
+                if a['worker_before'] is not None:
+                    st.write(f"Bono personal: S/ {a['worker_before']:,.2f} → S/ {a['worker_after']:,.2f} | Expediente: S/ {a['net_before']:,.2f} → S/ {a['net_after']:,.2f}")
+                rows=[]
+                for label in ('before','after'):
+                    amap={r['lot']:r['faltas'] for r in a['attendance_'+label]}
+                    rows.extend({'Versión':'Anterior' if label=='before' else 'Corregida','Lote':lots.get(r['lot'],{}).get('code',r['lot']),'Galpón':r.get('galpon',''),'Cargo':r['role'],'Participación %':r['pct'],'Faltas':amap.get(r['lot'])} for r in a['participants_'+label])
+                st.dataframe(rows,hide_index=True,use_container_width=True)
+                if a['invalidated_approvals']:
+                    st.caption('Aprobaciones invalidadas (conservadas para auditoría)')
+                    st.dataframe([{'Etapa':STEPS[int(k)][1],'Aprobó':v['actor'],'Fecha':v['at'],'Monto S/':v['net'],'Sustento':v['evidence']} for k,v in a['invalidated_approvals'].items()],hide_index=True,use_container_width=True)
+
 
     def personal_summary(p):
         if not personal_enabled():return
@@ -4183,30 +4400,34 @@ elif __name__ == "__main__":
                             if p['done']:
                                 st.dataframe([{'Actividad':STEPS[d['step']][1],'Responsable previsto':ROLES[STEPS[d['step']][2]],'Registrado por':done_actor145(d),'Fecha':d['at'],'Referencia':d['evidence']} for d in p['done']],hide_index=True,use_container_width=True)
                             else:st.caption('El expediente aún no tiene actividades completadas.')
+                            rectify_history19(p)
                             with st.expander('Registro de cambios'):
                                 st.dataframe([{'Revisión':e['revision'],'Evento':e['event_type'],'Usuario':e['actor'],'Perfil real':ROLES.get(e['role'],e['role']),'Fecha':e['timestamp'],'Detalle':json.loads(e['payload_json']).get('evidence',e['event_type'])} for e in state['events'] if e['entity_id']==pid],hide_index=True,use_container_width=True)
                 else:
                     with st.container(key='actions146'):
                         tour150('actions:'+pid,'Acciones del expediente',[step150('Acción a realizar','Elige la acción permitida. Devolver una actividad invalida las revisiones posteriores. Retirar conserva la auditoría.','action146_'),('Sustentar y confirmar','Selecciona la actividad de destino si corresponde. Escribe un motivo obligatorio y confirma únicamente si estás seguro.','[data-testid="stForm"]:has('+key150('br150_actionref_')+')')])
                         choices=[]
+                        if can_coord and personal_enabled() and p.get('participants'):choices.append('Rectificar bono activo')
                         if can_do:choices.append('Registrar observación')
                         if can_coord:
                             if i:choices.append('Devolver actividad anterior')
                             if i<8:choices+=['Cancelar expediente','No aplica pago']
                         if can_archive:choices.append('Retirar expediente incorrecto')
                         action=st.selectbox('Acción a realizar',choices,key='action146_'+pid+'_'+str(p['revision']))
-                        target=None
-                        if action=='Devolver actividad anterior':
-                            target=st.selectbox('Actividad a devolver',list(range(i)),format_func=lambda j:f'{j+1}. {STEPS[j][1]}',key='target146_'+pid+'_'+str(p['revision']))
-                        descriptions={'Registrar observación':'Mantiene el bono en la actividad actual.','Devolver actividad anterior':'Anula las validaciones posteriores y vuelve a la actividad seleccionada.','Cancelar expediente':'Cierra el expediente sin continuar el pago.','No aplica pago':'Registra que este bono no corresponde.','Retirar expediente incorrecto':'Lo retira de la vista operativa, sin borrar la auditoría.'}
-                        st.caption(descriptions[action])
-                        with st.form('action_form146_'+pid+'_'+str(p['revision'])+'_'+action):
-                            why=st.text_area('Sustento obligatorio',max_chars=500,height=80,key='br150_actionref_'+pid+'_'+str(p['revision'])+'_'+action)
-                            accept=st.checkbox('Confirmo esta acción.') if action!='Registrar observación' else True
-                            if st.form_submit_button('Confirmar acción',type='primary',use_container_width=True):
-                                if not accept:st.warning('Confirma la acción.')
-                                elif action=='Retirar expediente incorrecto':perform(lambda:svc.archive14(pid,p['revision'],'PROCESS_ARCHIVE14',why),'Expediente retirado; se conserva el historial.')
-                                else:perform(lambda:svc.change(pid,p['revision'],{'Registrar observación':'OBSERVE','Devolver actividad anterior':'REOPEN','Cancelar expediente':'CANCEL','No aplica pago':'NOT_APPLICABLE'}[action],why,target),'Acción registrada.')
+                        if action=='Rectificar bono activo':rectify_ui19(p)
+                        else:
+                            target=None
+                            if action=='Devolver actividad anterior':
+                                target=st.selectbox('Actividad a devolver',list(range(i)),format_func=lambda j:f'{j+1}. {STEPS[j][1]}',key='target146_'+pid+'_'+str(p['revision']))
+                            descriptions={'Registrar observación':'Mantiene el bono en la actividad actual.','Devolver actividad anterior':'Anula las validaciones posteriores y vuelve a la actividad seleccionada.','Cancelar expediente':'Cierra el expediente sin continuar el pago.','No aplica pago':'Registra que este bono no corresponde.','Retirar expediente incorrecto':'Lo retira de la vista operativa, sin borrar la auditoría.'}
+                            st.caption(descriptions[action])
+                            with st.form('action_form146_'+pid+'_'+str(p['revision'])+'_'+action):
+                                why=st.text_area('Sustento obligatorio',max_chars=500,height=80,key='br150_actionref_'+pid+'_'+str(p['revision'])+'_'+action)
+                                accept=st.checkbox('Confirmo esta acción.') if action!='Registrar observación' else True
+                                if st.form_submit_button('Confirmar acción',type='primary',use_container_width=True):
+                                    if not accept:st.warning('Confirma la acción.')
+                                    elif action=='Retirar expediente incorrecto':perform(lambda:svc.archive14(pid,p['revision'],'PROCESS_ARCHIVE14',why),'Expediente retirado; se conserva el historial.')
+                                    else:perform(lambda:svc.change(pid,p['revision'],{'Registrar observación':'OBSERVE','Devolver actividad anterior':'REOPEN','Cancelar expediente':'CANCEL','No aplica pago':'NOT_APPLICABLE'}[action],why,target),'Acción registrada.')
     elif nav=='Histórico y auditoría':
         hero('Histórico y auditoría','Consulta los expedientes de cualquier periodo y el historial de cada actividad.')
         live_manual(nav)
