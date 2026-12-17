@@ -411,7 +411,6 @@ def validate_participants(s,pr,rows,period):
             if role not in BONUS_ROLES:raise RuleError('Cargo de bono no reconocido; selecciona uno oficial.')
             if pr['type']!='Levante' and role in ('GRADING','VACUNADORES'):raise RuleError('Cargo sin criterio de producción confirmado.')
             pct=numeric(r.get('pct'),'Participación %',100)
-            if pct<=0:raise RuleError('Participación debe ser mayor que cero.')
             key=(code,lot,galpon)
             if key in seen:raise RuleError('Asignación DNI / lote / galpón duplicada.')
             seen.add(key)
@@ -983,7 +982,7 @@ def calculate13(s,pr,records):
     workers=[];total_by={}
     for k,row in sorted(parts.items()):
         gen,base=lookup[k[1]];pct=row['pct'];factor=dec13(role_factor(pr['type'],gen,row['role']));faltas=att[k];af=dec13(absence_factor(faltas))
-        if not 0<pct<=100:raise RuleError('Participación inválida por lote.')
+        if not 0<=pct<=100:raise RuleError('Participación inválida por lote.')
         gross=Decimal(str(base))*factor*pct/100;net=gross*af
         # Excel mantiene precisión interna; presentación a dos decimales por DNI al consolidar.
         w={'dni':k[0],'name':row['name'],'lot':k[1],'code':s['lots'][k[1]]['code'],'role':row['role'],'pct':float(pct),'factor':float(factor),'faltas':faltas,'af':float(af),'base':base,'gross':float(gross),'net':float(net)};workers.append(w)
@@ -1126,14 +1125,15 @@ def parse_matrix13(blob,kind,pr,s,period='',start='',end=''):
             if i>1001:raise RuleError('Formato demasiado extenso.')
             vals=[a.value for a in c]
             if not any(v not in (None,'') for v in vals):continue
-            if ispart and not any(v not in (None,'',0) for v in vals[4:]):continue
+            if ispart and not any(v not in (None,'') for v in vals[:4]):continue
             d=dni(vals[0],getattr(c[0],'number_format',''),known)
             for j,l in enumerate(pr['lots']):
                 if ispart:
                     v=vals[j+4]
-                    if v in (None,'',0):continue
+                    if v in (None,''):continue
+                    if v==0 and any(x not in (None,'',0) for x in vals[4:]):continue
                     pct=dec13(v,'Participación')*100 # Excel porcentaje real: 100% = 1
-                    if not 0<pct<=100:raise RuleError(f'Fila {i}: escribe un porcentaje de 0 a 100% (ej. 75%).')
+                    if not 0<=pct<=100:raise RuleError(f'Fila {i}: escribe un porcentaje de 0 a 100% (ej. 75%).')
                     if (d,l) in seen:raise RuleError(f'Fila {i}: DNI/lote duplicado.')
                     role=norm(vals[3]);family=factor_table(pr['type'])
                     if role not in BONUS_FACTORS[family]['ROSS'] or role not in BONUS_FACTORS[family]['COBB']:raise RuleError(f'Fila {i}: cargo sin factor económico definido para este tipo de bono.')
@@ -2998,7 +2998,7 @@ elif __name__ == "__main__":
             st.markdown('### Participantes seleccionados')
             if not draft['rows']:
                 st.info('Todavía no has agregado participantes.');return
-            st.caption(f"{len({r['DNI'] for r in draft['rows']})} personas seleccionadas · escribe 75 para 75%. Deja vacío o cero si no participó.")
+            st.caption(f"{len({r['DNI'] for r in draft['rows']})} personas seleccionadas · escribe 75 para 75%. Si no participó en ningún lote, registra 0% explícitamente.")
             config={'Cargo bono':st.column_config.SelectboxColumn('Cargo bono',options=allowed)}
             config.update({c:st.column_config.NumberColumn(c,min_value=0,max_value=100,format='%.2f') for c in cols[4:]})
             frame=pd.DataFrame(draft['rows'],columns=cols)
@@ -3019,7 +3019,7 @@ elif __name__ == "__main__":
                             st.error(f'Hay {len(missing)+len(extra)} trabajadores con observaciones. No se modificó la matriz.')
                             observations=[]
                             for code in sorted(missing):
-                                observations.append({'DNI':code,'Nombre':master.get(code,{}).get('name','No disponible'),'Observación':'Sin participación positiva en Excel o DNI ausente','Cómo corregir':'Completa al menos un porcentaje mayor a 0% o retira al trabajador si no participó.'})
+                                observations.append({'DNI':code,'Nombre':master.get(code,{}).get('name','No disponible'),'Observación':'Sin porcentajes registrados en Excel o DNI ausente','Cómo corregir':'Registra los porcentajes, incluso 0%, o verifica que el DNI esté en el Excel.'})
                             for code in sorted(extra):
                                 observations.append({'DNI':code,'Nombre':master.get(code,{}).get('name','No encontrado en planilla'),'Observación':'DNI no seleccionado en la matriz','Cómo corregir':'Corrige el DNI en Excel o agrega primero al trabajador en la aplicación.'})
                             st.dataframe(pd.DataFrame(observations),hide_index=True,use_container_width=True)
@@ -3049,7 +3049,8 @@ elif __name__ == "__main__":
                     active=False
                     for j,l in enumerate(p['lots']):
                         pct=r[cols[4+j]]
-                        if pct in (None,0):continue
+                        if pct is None:continue
+                        if pct==0 and any(r[c] not in (None,0) for c in cols[4:]):continue
                         active=True;rows.append({'dni':r['DNI'],'role':r['Cargo bono'],'lot':l,'galpon':'','pct':pct})
                     if not active:raise RuleError('Completa la participación de '+r['Nombre']+' o retíralo de la lista.')
                 valid=validate_participants145(state,p,rows,period)
