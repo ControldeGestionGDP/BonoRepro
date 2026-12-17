@@ -638,7 +638,7 @@ def checked_process(s,pid,expected,step,user):
     allow(user,pr['farm'],STEPS[step][2]);return pr
 
 P_HEADERS=['DNI','NOMBRE','CARGO PLANILLA','CARGO BONO','LOTE','GALPON','PARTICIPACION %']
-A_HEADERS=['DNI','NOMBRE','LOTE','FALTAS SUGERIDAS','FALTAS COMPUTABLES','SUSTENTO']
+A_HEADERS=['DNI','NOMBRE','LOTE','FALTAS SUGERIDAS','FALTAS COMPUTABLES','SUSTENTO','CARGO BONO','PARTICIPACIÓN %']
 
 def xlsx_template(kind,pr,s,period='',start='',end='',filled=False):
     # Generación en tiempo de ejecución; no se distribuye la planilla original.
@@ -674,10 +674,13 @@ def xlsx_template(kind,pr,s,period='',start='',end='',filled=False):
         for row in sh.iter_rows(min_row=2,min_col=7,max_col=7):row[0].number_format='0.00##'
     else:
         names={(r['dni'],r['lot']):r['name'] for r in pr['participants']['rows']}
+        details={}
+        for r in pr['participants']['rows']:
+            k=(r['dni'],r['lot']); d=details.setdefault(k,{'role':r['role'],'pct':0});d['pct']+=float(r['pct'])
         saved={(r['dni'],r['lot']):r for r in pr.get('attendance',{}).get('rows',[])} if filled else {}
         for (code,lot),name in sorted(names.items()):
-            suggestion,_=suggested_absences(s,code,start,end);r=saved.get((code,lot),{});sh.append([code,name,s['lots'][lot]['code'],r.get('suggested',suggestion),r.get('faltas',suggestion),r.get('note','')])
-        dv=DataValidation(type='whole',operator='between',formula1=0,formula2=744);dv.showErrorMessage=True;sh.add_data_validation(dv);dv.add('E2:E501')
+            suggestion,_=suggested_absences(s,code,start,end);r=saved.get((code,lot),{});sh.append([code,name,s['lots'][lot]['code'],r.get('suggested',suggestion),r.get('faltas',suggestion),r.get('note',''),details[(code,lot)]['role'],details[(code,lot)]['pct']])
+        dv=DataValidation(type='whole',operator='between',formula1=0,formula2=744);dv.showErrorMessage=True;sh.add_data_validation(dv);dv.add(f'E2:E{max(2,sh.max_row)}')
     for sheet in w:
         sheet.freeze_panes='B2'
         if sheet.title!='Control':sheet.auto_filter.ref=sheet.dimensions
@@ -698,10 +701,10 @@ def parse_template(blob,kind,pr,s,period='',start='',end=''):
         version=master_latest(s,period)['revision'] if kind=='Participantes' else pr.get('participants',{}).get('revision',0)
         if meta!={'Expediente':pr['id'],'Revision':pr['revision'],'Tipo':kind,'Periodo maestro':period or None,'Version fuente':version,'Inicio':start or None,'Fin':end or None,'Formato':'RT11'}:raise RuleError('Formato de otro expediente, periodo o revisión. Descarga nuevamente.')
         it=w[kind].iter_rows();head=[c.value for c in next(it,())];expected=P_HEADERS if kind=='Participantes' else A_HEADERS
-        if head!=expected:raise RuleError('Encabezados modificados.')
+        if head!=expected and not (kind=='Asistencia' and head==A_HEADERS[:6]):raise RuleError('Encabezados modificados.')
         lookup={s['lots'][k]['code']:k for k in pr['lots']};out=[];known=master_index(s,period) if kind=='Participantes' else {r['dni'] for r in pr['participants']['rows']}
         for i,cells in enumerate(it,2):
-            if i>1000:raise RuleError('Formato demasiado extenso.')
+            if i>2501:raise RuleError('Formato demasiado extenso.')
             v=[c.value for c in cells]
             if not any(x is not None and x!='' for x in v):continue
             if kind=='Participantes' and not any(v[j] not in (None,'') for j in (0,1,2,3,6)):continue
@@ -2924,7 +2927,7 @@ elif __name__ == "__main__":
     def payroll_context148(p,i):
         # The monthly master remains a separate, permission-protected append.
         # This panel never completes the production step or changes its owner.
-        if i not in (1,2,3) or not personal_enabled() or not can_manage_payroll148():return
+        if i not in (1,2) or not personal_enabled() or not can_manage_payroll148():return
         payrolls=state.get('payrolls',{})
         latest=max(payrolls,key=lambda k:payrolls[k][-1]['at']) if payrolls else None
         current=payrolls.get(latest,[])
@@ -3166,12 +3169,16 @@ elif __name__ == "__main__":
             except RuleError as ex:st.info(str(ex))
         elif i==3:
             if not p.get('participants'):st.warning('Expediente anterior sin participantes estructurados. Solicita a Coordinación devolver la actividad de participantes.');return
-            st.caption('Define el intervalo de evaluación y confirma las faltas reales. Sustenta cualquier diferencia con la planilla.')
+            source=p['participants']; assignments=source['rows']
+            st.caption(f'Participantes recuperados automáticamente de Producción · planilla de referencia {source["period"]}. No necesitas volver a registrar personal.')
+            a,b=st.columns(2);a.metric('Trabajadores',len({r['dni'] for r in assignments}));b.metric('Lotes',len({r['lot'] for r in assignments}))
+            st.dataframe([{'DNI':r['dni'],'Nombre':r['name'],'Cargo bono':r['role'],'Lote':lots[r['lot']]['code'],'Participación %':r['pct']} for r in assignments],hide_index=True,use_container_width=True)
+            st.caption('Define el intervalo real de asistencia. Completa las faltas verificadas en el Excel; la planilla de participantes no acredita faltas de otros meses.')
             a,b=st.columns(2);start=a.text_input('Mes inicial (AAAA-MM)',p['period'],key='att_start_'+key);end=b.text_input('Mes final (AAAA-MM)',p['period'],key='att_end_'+key)
             try:months=month_range(start,end)
             except RuleError as ex:st.error(str(ex));return
             missing=[m for m in months if m not in state.get('payrolls',{})]
-            if missing:st.warning('Sin planilla en '+', '.join(missing)+'. Completa faltas verificadas y sustento; nunca se asume cero.')
+            if missing:st.info('Sin histórico de faltas para '+', '.join(missing)+'. Puedes descargar y completar la asistencia verificada con su sustento, sin volver a cargar la planilla de personal.')
             st.download_button('01 · Descargar formato de asistencia precargado',xlsx_template('Asistencia',p,state,start=start,end=end),file_name=friendly_filename(p,'Asistencia'),mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='datt_'+key)
             upload=st.file_uploader('02 · Subir asistencia completada',type=['xlsx'],key='uatt_'+key+'_'+start+'_'+end)
             if upload:
@@ -3517,3 +3524,5 @@ elif __name__ == "__main__":
                             if st.form_submit_button('Reabrir aviso',use_container_width=True):
                                 if ok:perform(lambda:svc.mail_event14(nid,n['revision'],'MAIL_RETRY14',{'evidence':why},True),'Aviso habilitado para nuevo intento.')
                                 else:st.warning('Verifica el envío antes de repetir.')
+
+    
