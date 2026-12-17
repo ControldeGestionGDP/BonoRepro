@@ -1038,7 +1038,7 @@ class Service(_Service13_prev):
 _xlsx12=xlsx_template
 _parse12=parse_template
 
-def matrix13(kind,pr,s,period='',start='',end='',filled=False):
+def matrix13(kind,pr,s,period='',start='',end='',filled=False,blank=False):
     from openpyxl import Workbook
     from openpyxl.styles import Font,PatternFill,Alignment
     from openpyxl.utils import get_column_letter
@@ -1056,6 +1056,8 @@ def matrix13(kind,pr,s,period='',start='',end='',filled=False):
                 k=(r['dni'],r['role']);v=persons.setdefault(k,[r['dni'],r['name'],r['payroll_role'],r['role'],*[0]*len(codes)])
                 j=pr['lots'].index(r['lot'])+4;v[j]+=r['pct']/100
             for v in persons.values():sh.append(v)
+        elif blank:
+            for _ in range(200):sh.append(['','','','',*[None]*len(codes)])
         else:
             for r in master_latest(s,period)['rows']:sh.append([r['dni'],r['name'],r['role'],ROLE_SUGGEST.get(norm(r['role']),''),*[None]*len(codes)])
         dv=DataValidation(type='decimal',operator='between',formula1=0,formula2=1,allow_blank=True);dv.showErrorMessage=True;sh.add_data_validation(dv);dv.add(f'E2:{get_column_letter(4+len(codes))}{max(2,sh.max_row)}')
@@ -1086,7 +1088,7 @@ def matrix13(kind,pr,s,period='',start='',end='',filled=False):
     info.append(['BonoRepro | Cómo completar '+kind])
     info.column_dimensions['A'].width=105
     instructions=(
-        ['1. Revisa los trabajadores de la planilla seleccionada. No cambies los DNI, nombres, columnas ni la hoja Control.',
+        ['1. Ingresa solo los DNI de quienes participaron. Nombre y cargo planilla son opcionales; la app los recupera del maestro. No cambies encabezados ni Control.' if blank else '1. Revisa los trabajadores de la planilla seleccionada. No cambies los DNI, nombres, columnas ni la hoja Control.',
          '2. Completa CARGO BONO (columna naranja) con el cargo que corresponde a la evaluación.',
          '3. Escribe la participación como porcentaje de Excel, por ejemplo 75%. Deja en blanco o cero los lotes donde no participó.',
          '4. Guarda el archivo .xlsx y súbelo al mismo expediente.'] if ispart else
@@ -2867,16 +2869,80 @@ elif __name__ == "__main__":
             if p['period'] not in periods:
                 st.warning('No se ha cargado la planilla del periodo del bono. Si corresponde usar otro mes de referencia, selecciónalo expresamente y verifica que sea el correcto.')
             period=st.selectbox('Planilla de referencia',periods,index=periods.index(p['period']) if p['period'] in periods else 0,key='part_period_'+key);v=master_latest(state,period);st.caption(f"{len(v['rows'])} candidatos · versión {v['revision']} · la planilla no identifica granja o galpón, confirma cada asignación.")
-            st.caption('Completa el cargo y porcentaje por lote en la matriz. Deja en blanco los lotes sin participación.')
-            st.download_button('01 · Descargar formato de participantes',xlsx_template('Participantes',p,state,period=period),file_name=f'{p["id"]}_01_Participantes.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='dpart_'+key)
-            upload=st.file_uploader('02 · Subir participantes completados',type=['xlsx'],key='upart_'+key+'_'+period+'_'+str(v['revision']))
-            if upload:
-                try:
-                    rows=parse_template(upload.getvalue(),'Participantes',p,state,period=period);valid=validate_participants145(state,p,rows,period);st.success(f'{len(valid)} asignaciones válidas · {len({r["dni"] for r in valid})} personas')
-                    st.dataframe([{'DNI':r['dni'],'Nombre':r['name'],'Cargo bono':r['role'],'Lote':lots[r['lot']]['code'],'Participación %':r['pct']} for r in valid],hide_index=True,use_container_width=True)
-                    confirmed=st.checkbox('Confirmo la asignación, participación y cargo de bono de cada trabajador, incluidos ingresos o ceses relevantes.',key='cp_'+key+'_'+hashlib.sha256(upload.getvalue()).hexdigest()[:12])
-                    if st.button('03 · Confirmar participantes',type='primary',disabled=not confirmed,key='sp_'+key):perform(lambda:svc.submit_participants(p['id'],p['revision'],period,v['revision'],rows),'Participantes confirmados. Gestión Humana puede continuar.')
-                except RuleError as ex:st.error(str(ex))
+            import pandas as pd
+            master=master_index(state,period)
+            draftkey='part_draft_'+u['login']+'_'+key+'_'+period+'_'+str(v['revision'])
+            draft=st.session_state.setdefault(draftkey,{'rows':[], 'epoch':0, 'imports':[]})
+            epoch=draft['epoch']
+            pendingkey=draftkey+'_pending'
+            if st.session_state.get(pendingkey,{}).get('epoch')==epoch:
+                pending=st.session_state[pendingkey]['rows']
+            else:pending=draft['rows']
+            family=factor_table(p['type'])
+            allowed=[r for r in BONUS_ROLES if all(r in BONUS_FACTORS[family][g] for g in ('ROSS','COBB'))]
+            cols=['DNI','Nombre','Cargo planilla','Cargo bono',*[f'% Lote {lots[l]["code"]}' for l in p['lots']]]
+            st.caption('Agrega solo a quienes participaron. La planilla es una referencia, no una lista de beneficiarios.')
+            mode=st.radio('Cómo agregar participantes',['Buscar personal','Importar Excel'],horizontal=True,key='part_mode_'+draftkey)
+            if mode=='Buscar personal':
+                q=st.text_input('Buscar por DNI, nombres o apellidos',key='part_search_'+draftkey)
+                matches=[d for d,r in master.items() if q.strip() and all(t in norm(d+' '+r['name']) for t in norm(q).split()) and d not in {x['DNI'] for x in draft['rows']}]
+                selected=st.multiselect('Selecciona trabajadores',matches,format_func=lambda d:d+' · '+master[d]['name'],key='part_select_'+draftkey+str(epoch))
+                if st.button('Agregar seleccionados',disabled=not selected,key='part_add_'+draftkey):
+                    draft['rows']=list(pending)
+                    for d in selected:
+                        r=master[d];suggest=ROLE_SUGGEST.get(norm(r['role']),'')
+                        draft['rows'].append(dict(zip(cols,[d,r['name'],r['role'],suggest if suggest in allowed else '',*[None]*len(p['lots'])])))
+                    draft['epoch']+=1;st.rerun()
+            else:
+                st.download_button('Descargar formato vacío de participantes',matrix13('Participantes',p,state,period=period,blank=True),file_name=f'{p["id"]}_Participantes.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='dpart_'+draftkey)
+                upload=st.file_uploader('Subir formato completado',type=['xlsx'],key='upart_'+draftkey)
+                if upload and st.button('Agregar desde Excel',key='part_import_'+draftkey):
+                    try:
+                        digest=hashlib.sha256(upload.getvalue()).hexdigest()
+                        if digest in draft['imports']:raise RuleError('Este archivo ya fue incorporado.')
+                        incoming=parse_template(upload.getvalue(),'Participantes',p,state,period=period)
+                        if not incoming:raise RuleError('El archivo no contiene participaciones.')
+                        grouped={}
+                        for r in incoming:
+                            person=master.get(r['dni'])
+                            if not person:raise RuleError('DNI no encontrado: '+r['dni'])
+                            k=(r['dni'],r['role']);row=grouped.setdefault(k,dict(zip(cols,[r['dni'],person['name'],person['role'],r['role'],*[None]*len(p['lots'])])))
+                            row[cols[4+p['lots'].index(r['lot'])]]=r['pct']
+                        existing={(r['DNI'],r['Cargo bono']) for r in draft['rows']}
+                        if existing & set(grouped):raise RuleError('Hay personas y cargos ya registrados. Retira esas filas antes de importar para evitar duplicados.')
+                        draft['rows']=list(pending);draft['rows'].extend(grouped.values());draft['imports'].append(digest);draft['epoch']+=1;st.rerun()
+                    except RuleError as ex:st.error(str(ex))
+            st.markdown('### Participantes seleccionados')
+            if not draft['rows']:
+                st.info('Todavía no has agregado participantes.');return
+            st.caption(f"{len({r['DNI'] for r in draft['rows']})} personas seleccionadas · escribe 75 para 75%. Deja vacío o cero si no participó.")
+            config={'Cargo bono':st.column_config.SelectboxColumn('Cargo bono',options=allowed)}
+            config.update({c:st.column_config.NumberColumn(c,min_value=0,max_value=100,format='%.2f') for c in cols[4:]})
+            frame=pd.DataFrame(draft['rows'],columns=cols)
+            edited=st.data_editor(frame,disabled=cols[:3],column_config=config,hide_index=True,use_container_width=True,key='part_editor_'+draftkey+str(epoch))
+            updated=edited.astype(object).where(pd.notna(edited),None).to_dict('records')
+            st.session_state[pendingkey]={'epoch':epoch,'rows':updated}
+            # Keep the editor baseline stable across reruns; commit edits before changing the row set.
+            if st.button('Aplicar cambios de la matriz',key='part_apply_'+draftkey):
+                draft['rows']=updated;draft['epoch']+=1;st.rerun()
+            remove=st.multiselect('Retirar participantes',sorted({r['DNI'] for r in updated}),format_func=lambda d:d+' · '+master[d]['name'],key='part_remove_'+draftkey+str(epoch))
+            if st.button('Retirar seleccionados',disabled=not remove,key='part_del_'+draftkey):
+                draft['rows']=[r for r in updated if r['DNI'] not in remove];draft['imports']=[];draft['epoch']+=1;st.rerun()
+            try:
+                rows=[]
+                for r in updated:
+                    active=False
+                    for j,l in enumerate(p['lots']):
+                        pct=r[cols[4+j]]
+                        if pct in (None,0):continue
+                        active=True;rows.append({'dni':r['DNI'],'role':r['Cargo bono'],'lot':l,'galpon':'','pct':pct})
+                    if not active:raise RuleError('Completa la participación de '+r['Nombre']+' o retíralo de la lista.')
+                valid=validate_participants145(state,p,rows,period)
+                st.success(f'{len(valid)} asignaciones válidas · {len({r["dni"] for r in valid})} personas')
+                signature=hashlib.sha256(json.dumps(valid,sort_keys=True).encode()).hexdigest()[:16]
+                confirmed=st.checkbox('Confirmo los trabajadores, cargos y porcentajes seleccionados.',key='cp_'+draftkey+signature)
+                if st.button('Confirmar participantes',type='primary',disabled=not confirmed,key='sp_'+draftkey):perform(lambda:svc.submit_participants(p['id'],p['revision'],period,v['revision'],rows),'Participantes confirmados. Gestión Humana puede continuar.')
+            except RuleError as ex:st.info(str(ex))
         elif i==3:
             if not p.get('participants'):st.warning('Expediente anterior sin participantes estructurados. Solicita a Coordinación devolver la actividad de participantes.');return
             st.caption('Define el intervalo de evaluación y confirma las faltas reales. Sustenta cualquier diferencia con la planilla.')
