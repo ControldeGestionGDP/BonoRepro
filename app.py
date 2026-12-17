@@ -1407,8 +1407,11 @@ def friendly_filename(p,label):
 def edited_recipients(raw,mode):
     addresses=list(dict.fromkeys(x.lower() for x in re.split(r'[,;\s]+',raw.strip()) if x))
     if not addresses or len(addresses)>100 or any(not email14_valid(x) or not x.endswith('@donpollo.pe') for x in addresses):raise RuleError('Ingresa destinatarios corporativos válidos.')
-    if mode=='prueba' and addresses!=[TEST_EMAIL146]:raise RuleError('En prueba solo se permite el destinatario de prueba.')
     return addresses
+
+def edited_cc(raw,recipients):
+    if not raw.strip():return []
+    return [a for a in edited_recipients(raw,'oficial') if a not in recipients]
 
 def message14(cfg,n,recipients):
     sender=cfg.get('sender','');url=cfg.get('app_url','')
@@ -1434,7 +1437,7 @@ def message14(cfg,n,recipients):
     salute='Buenos días' if salute_hour<12 else 'Buenas tardes' if salute_hour<19 else 'Buenas noches'
     intro='Se registró una actividad del proceso de bonos de reproductoras. A continuación, el estado del expediente y el siguiente paso.'
     if is_sample:intro='Este mensaje utiliza datos ficticios para validar el formato y el envío de BonoRepro. No corresponde a una aprobación ni a un pago real.'
-    elif is_test:intro='Este aviso de prueba corresponde a una actividad registrada en BonoRepro. No fue distribuido a los destinatarios oficiales.'
+    elif is_test:intro='Este aviso de prueba corresponde a una actividad registrada en BonoRepro. No constituye una notificación oficial.'
     elif closed:intro='Se registró el cierre de un expediente de bonos de reproductoras. A continuación, el estado registrado en la plataforma.'
     if n.get('custom_note'):intro+=' '+n['custom_note']
     fields=[('Granja',n['farm']),('Periodo',period),('Tipo de bono',n['type']),('Lotes',', '.join(n['lots'])),('Actividad registrada',actual),('Registrado por',n.get('actor','—')),('Fecha de registro',when),('Expediente',n['pid'])]
@@ -1448,7 +1451,7 @@ def message14(cfg,n,recipients):
                 f'<div style="font-size:22px;line-height:28px;font-weight:800;color:{tint};margin:7px 0">{h(value)}</div>'
                 f'<div style="font-size:11px;line-height:15px;color:#738A9E">{h(note)}</div></td>')
     cards=card('Actividades realizadas',progress,'Secuencia de 9 actividades')+card('Avance',pct,'Del expediente','#12846B')+card('Lotes',str(len(n['lots'])),'Incluidos en el bono')
-    banner=("<tr><td bgcolor='#FFF2E2' style='background-color:#FFF2E2;padding:10px 12px;color:#96531B;font-weight:700;font-size:13px;text-align:left'>ENVÍO DE PRUEBA · Destinatario de prueba únicamente"+(" · Datos ficticios" if is_sample else "")+"</td></tr>" if is_test else "")
+    banner=("<tr><td bgcolor='#FFF2E2' style='background-color:#FFF2E2;padding:10px 12px;color:#96531B;font-weight:700;font-size:13px;text-align:left'>ENVÍO DE PRUEBA · Destinatarios de prueba seleccionados"+(" · Datos ficticios" if is_sample else "")+"</td></tr>" if is_test else "")
     next_block=(f'<b>Estado:</b> {h(status)}.<br><b>Siguiente actividad:</b> {h(next_name)}' + (f'<br><b>Responsable:</b> {h(responsible)} &nbsp;·&nbsp; <b>Fecha prevista:</b> {h(planned)}' if not closed else ''))
     link=(f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:20px"><tr><td bgcolor="#094780" style="background-color:#094780;padding:12px 18px;text-align:left"><a href="{h(url)}" style="font-size:13px;font-weight:700;color:#FFFFFF;text-decoration:none">Consultar BonoRepro</a></td></tr></table>' if url else '<p style="font-size:13px;color:#526C86">Consulta BonoRepro para revisar el expediente actualizado.</p>')
     # Same portable table/inline-CSS structure, palette and spacing as the supplied SST email.
@@ -1473,8 +1476,10 @@ def message14(cfg,n,recipients):
           "<table width='100%' cellpadding='0' cellspacing='0' style='border-collapse:collapse;table-layout:fixed;font-family:Arial,Helvetica,sans-serif'><thead><tr><th width='32%' bgcolor='#19385E' style='background-color:#19385E;color:#FFFFFF;padding:10px 12px;font-size:12px;text-align:left'>Concepto</th><th width='68%' bgcolor='#19385E' style='background-color:#19385E;color:#FFFFFF;padding:10px 12px;font-size:12px;text-align:left'>Detalle</th></tr></thead><tbody>"+''.join(rows)+"</tbody></table>"+link+
           "<p style='font-size:13px;line-height:1.6;color:#263B52;margin:22px 0 0'>Saludos cordiales,<br><b>Gerencia de Planeamiento Estratégico</b></p>"
           "</td></tr><tr><td align='center' bgcolor='#E8F0F7' style='background-color:#E8F0F7;padding:16px;color:#5B728A;font-size:11px'>Notificación automatizada | BonoRepro · Grupo Don Pollo</td></tr></table></td></tr></table></body></html>")
-    body=(('PRUEBA · '+('Datos ficticios. ' if is_sample else '')+'No enviado a la lista oficial.\n\n') if is_test else '')+intro+'\n\n'+f'Avance: {progress} ({pct})\nEstado: {status}\nSiguiente actividad: {next_name}\nResponsable: {responsible}\nFecha prevista: {planned}\n\n'+'\n'.join(f'{k}: {v}' for k,v in fields)+(f'\n\n{url}' if url else '')+'\n\nGerencia de Planeamiento Estratégico | Grupo Don Pollo'
+    body=(('PRUEBA · '+('Datos ficticios. ' if is_sample else '')+'No constituye una notificación oficial.\n\n') if is_test else '')+intro+'\n\n'+f'Avance: {progress} ({pct})\nEstado: {status}\nSiguiente actividad: {next_name}\nResponsable: {responsible}\nFecha prevista: {planned}\n\n'+'\n'.join(f'{k}: {v}' for k,v in fields)+(f'\n\n{url}' if url else '')+'\n\nGerencia de Planeamiento Estratégico | Grupo Don Pollo'
     msg=EmailMessage();msg['Subject']=subject;msg['From']=sender;msg['To']=', '.join(recipients);msg['Message-ID']=f'<bonorepro-{n["id"]}@{sender.split("@")[1]}>';msg.set_content(body,cte='quoted-printable');msg.add_alternative(rich,subtype='html',cte='quoted-printable')
+    cc=edited_cc(';'.join(n.get('cc',[])),recipients)
+    if cc:msg['Cc']=', '.join(cc)
     for filename,blob in n.get('attachments',[]):msg.add_attachment(blob,maintype='application',subtype='vnd.openxmlformats-officedocument.spreadsheetml.sheet',filename=filename)
     return msg,rich
 
@@ -1486,6 +1491,7 @@ def send14(cfg,n,recipients):
         data=urlencode({'client_id':client,'client_secret':secret,'scope':'https://graph.microsoft.com/.default','grant_type':'client_credentials'}).encode()
         with urlopen(Request(f'https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token',data=data),timeout=20) as r:token=json.load(r)['access_token']
         payload={'message':{'subject':str(msg['Subject']),'body':{'contentType':'HTML','content':rich},'toRecipients':[{'emailAddress':{'address':a}} for a in recipients]},'saveToSentItems':True}
+        if n.get('cc'):payload['message']['ccRecipients']=[{'emailAddress':{'address':a}} for a in edited_cc(';'.join(n['cc']),recipients)]
         if n.get('attachments'):payload['message']['attachments']=[{'@odata.type':'#microsoft.graph.fileAttachment','name':name,'contentType':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','contentBytes':base64.b64encode(blob).decode()} for name,blob in n['attachments']]
         with urlopen(Request('https://graph.microsoft.com/v1.0/users/'+quote(cfg['sender'],safe='')+'/sendMail',data=json.dumps(payload).encode(),headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'},method='POST'),timeout=20) as r:
             if r.status!=202:raise RuntimeError('Respuesta Graph no confirmada')
@@ -1495,7 +1501,7 @@ def send14(cfg,n,recipients):
             smtp.ehlo();smtp.starttls(context=ssl.create_default_context());smtp.ehlo();smtp.login(cfg['username'],cfg['password'])
             code,reply=smtp.mail(cfg['sender'])
             if code!=250:raise smtplib.SMTPSenderRefused(code,reply,cfg['sender'])
-            for address in recipients:
+            for address in [*recipients,*edited_cc(';'.join(n.get('cc',[])),recipients)]:
                 code,reply=smtp.rcpt(address)
                 if code not in (250,251):
                     try:smtp.rset()
@@ -1512,7 +1518,7 @@ def dispatch14(svc,cfg,nid,admin_only=False,transport=send14,notice=None):
     if not n or n['id']!=nid or n['state']!='Pendiente':raise RuleError('Aviso no pendiente.')
     recipients=route14(cfg,n);message14(cfg,n,recipients)
     mode=notice_delivery146(n)['mode']
-    claim=svc.mail_event14(nid,n['revision'],'MAIL_CLAIM14',{'recipients':recipients,'mode146':mode,**({'edited147':True,'subject':n.get('custom_subject',''),'note':n.get('custom_note',''),'attachments':[name for name,_ in n.get('attachments',[])]} if n.get('edited147') else {})},admin_only)
+    claim=svc.mail_event14(nid,n['revision'],'MAIL_CLAIM14',{'recipients':recipients,'mode146':mode,**({'edited147':True,'cc':n.get('cc',[]),'subject':n.get('custom_subject',''),'note':n.get('custom_note',''),'attachments':[name for name,_ in n.get('attachments',[])]} if n.get('edited147') else {})},admin_only)
     try:
         transport(cfg,n,recipients);result,detail='Aceptado','Aceptado por el servidor; no confirma entrega final.'
     except (smtplib.SMTPAuthenticationError,smtplib.SMTPRecipientsRefused,smtplib.SMTPSenderRefused,smtplib.SMTPDataError,RuleError):
@@ -1746,10 +1752,12 @@ def apply(s,e):
             d=notice_delivery146(n)
             if p.get('edited147') is True:
                 if p.get('mode146')!=d['mode'] or edited_recipients(';'.join(p['recipients']),d['mode'])!=p['recipients']:raise RuleError('Destinatarios no válidos.')
+                if edited_cc(';'.join(p.get('cc',[])),p['recipients'])!=p.get('cc',[]):raise RuleError('Copias inválidas.')
             elif p.get('mode146')!=d['mode'] or p.get('recipients')!=d['recipients']:raise RuleError('El modo o los destinatarios no coinciden con el aviso registrado.')
     _apply146_prev(s,e)
     if kind=='MAIL_CLAIM14' and 'mode146' in p:
         s['notices14'][key]['mode_sent146']=p['mode146']
+        s['notices14'][key]['cc']=p.get('cc',[])
     # New and historical notices are enriched from the state at the event, never from a future revision.
     n=s.get('notices14',{}).get(e['event_id'])
     if n and kind in NOTICE_KINDS146:
@@ -2547,7 +2555,9 @@ elif __name__ == "__main__":
             d=notice_delivery146(n);mode=d['mode'];cfg=email_config14()
             st.caption('Siguiente responsable: '+ROLES.get(n.get('next_role146',n['role']),'—')+' · '+MAIL_MODES146[mode])
             if n['state']!='Pendiente':st.info('Estado del aviso: '+n['state']);return
-            raw=st.text_area('Para (correos corporativos)',value='; '.join(d['recipients']),key='mail_to_'+nid,disabled=mode=='prueba')
+            raw=st.text_area('Para (correos corporativos)',value='; '.join(d['recipients']),key='mail_to_'+nid)
+            raw_cc=st.text_area('CC (con copia)',key='mail_cc_'+nid,placeholder='correo@donpollo.pe; otro@donpollo.pe')
+            if mode=='prueba':st.caption('Prueba: se enviará a los correos que indiques, con asunto [PRUEBA] y sin adjuntos de personal.')
             subject=st.text_input('Asunto',value=f"BonoRepro | {n['activity']} | {n['farm']} | {mail_period146(n['period'])}",max_chars=180,key='mail_sub_'+nid)
             note=st.text_area('Mensaje adicional',max_chars=1000,key='mail_note_'+nid)
             attachments=[]
@@ -2563,9 +2573,10 @@ elif __name__ == "__main__":
                     except Exception:st.warning('No se pudo generar el adjunto.');return
             try:
                 recipients=edited_recipients(raw,mode)
+                cc=edited_cc(raw_cc,recipients)
                 if not subject.strip() or '\n' in subject or '\r' in subject:raise RuleError('Asunto inválido.')
                 if sum(len(b) for _,b in attachments)>2_000_000:raise RuleError('Adjuntos superiores a 2 MB.')
-                draft={**n,'delivery146':{**d,'recipients':recipients},'edited147':True,'custom_subject':subject.strip(),'custom_note':note,'attachments':attachments}
+                draft={**n,'delivery146':{**d,'recipients':recipients},'edited147':True,'cc':cc,'custom_subject':subject.strip(),'custom_note':note,'attachments':attachments}
                 if st.checkbox('Vista previa del correo',key='mail_preview_'+nid):
                     import streamlit.components.v1 as components
                     _,markup=message14({**cfg,'sender':cfg.get('sender') or TEST_EMAIL146},draft,recipients);components.html(markup,height=750,scrolling=True)
