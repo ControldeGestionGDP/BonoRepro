@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='1.9.4'
+VERSION144='1.9.5'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -2082,6 +2082,11 @@ def edited_cc(raw,recipients):
     if not raw.strip():return []
     return [a for a in edited_recipients(raw,'oficial') if a not in recipients]
 
+def executive_intro195(n, codes=None):
+    stage='cierre de Levante' if n['type']==TYPES[0] else str(n['type'])
+    lot_names=', '.join(str(c) for c in (codes if codes is not None else n.get('lots',[])))
+    return f'Se solicita la aprobación del bono correspondiente al {stage}, lotes {lot_names}, con validación de Producción y conformidad de Control de Gestión.'
+
 def message14(cfg,n,recipients):
     sender=cfg.get('sender','');url=cfg.get('app_url','')
     if not email14_valid(sender):raise RuleError('Remitente inválido.')
@@ -2160,8 +2165,11 @@ def message14(cfg,n,recipients):
         lr+='<tr bgcolor="#EAF3FC">'+cell('TOTAL')+cell('—')+cell(money(x['net']),'right')+cell(share(x['net']),'right')+'</tr>'
         gr=''.join('<tr>'+cell(k)+cell(money(v),'right')+cell(share(v),'right')+'</tr>' for k,v in sorted(x['groups'].items(),key=lambda kv:-kv[1]))
         avg=money(x['net']/x['count'] if x['count'] else 0)
-        rich=f'<html><body style="font-family:Arial;color:#263B52;background:#F1F5F9"><table width="100%" cellpadding="18" cellspacing="0" bgcolor="#FFFFFF" style="max-width:800px;margin:auto"><tr><td bgcolor="#094780" style="color:white"><small>GRUPO DON POLLO | GERENCIA DE PLANEAMIENTO ESTRATÉGICO</small><h2>Solicitud de aprobación de bono</h2>{h(stage)} · {h(n["farm"])} · {h(period)}</td></tr><tr><td bgcolor="#ED701B" height="4" style="padding:0;font-size:1px">&nbsp;</td></tr><tr><td>{warning}<p>Estimada Gerencia General:</p><p>Se solicita la aprobación del bono correspondiente a {h(stage)}, lotes <b>{h(lot_names)}</b>, con validación de Producción y conformidad de Control de Gestión.</p><table width="100%" cellpadding="14" bgcolor="#F1F5F9"><tr><td>IMPORTE NETO PROPUESTO<h1 style="color:#094780">{money(x["net"])}</h1>{x["count"]} beneficiarios con pago · {x["lots"]} lotes · Promedio: {avg}</td></tr></table><h3 style="color:#094780">01. Distribución económica por lote</h3><table width="100%" cellspacing="0">{head(["Lote","Bono base","Importe a pagar","% del total"])}{lr}</table><h3 style="color:#094780">02. Distribución económica por cargo</h3><table width="100%" cellspacing="0">{head(["Cargo","Importe a pagar","% del total"])}{gr}</table><h3 style="color:#094780">03. Validaciones y conformidad</h3><p>Participación y asistencia registradas · Validación de Producción · Conformidad de Control de Gestión.</p><p>Conformidad registrada por: {h(n.get("actor"))}</p><p>Se adjunta el resumen ejecutivo y detalle de pago. Pendiente de aprobación gerencial.</p><p>{h(n.get("custom_note")) if n.get("custom_note") else ""}</p>{link}<p>Saludos cordiales,<br><b>Gerencia de Planeamiento Estratégico</b></p></td></tr></table></body></html>'
-        body=('PRUEBA — No constituye solicitud oficial.\n' if is_test else '')+f'Solicitud de aprobación de bono | {stage} | {n["farm"]} | {period}\nLotes: {lot_names}\nImporte neto propuesto: {money(x["net"])}\nBeneficiarios con pago: {x["count"]}\nDistribución por lote:\n'+'\n'.join(f'{r["genetic"]} {r["code"]}: {money(r["net"])} ({share(r["net"])})' for r in lots)+'\nDistribución por cargo:\n'+'\n'.join(f'{k}: {money(v)}' for k,v in sorted(x['groups'].items()))+'\nValidación de Producción y conformidad de Control de Gestión registradas.\nSe adjunta resumen ejecutivo. Pendiente de aprobación gerencial.\n'+(n.get('custom_note') or '')+'\n'+url
+        executive_text=n.get('custom_note') if n.get('edited147') and 'custom_note' in n else executive_intro195(n,[r['code'] for r in lots])
+        executive_text=str(executive_text or '')
+        executive_html=_html.escape(executive_text,quote=True).replace('\r\n','\n').replace('\r','\n').replace('\n','<br>')
+        rich=f'<html><body style="font-family:Arial;color:#263B52;background:#F1F5F9"><table width="100%" cellpadding="18" cellspacing="0" bgcolor="#FFFFFF" style="max-width:800px;margin:auto"><tr><td bgcolor="#094780" style="color:white"><small>GRUPO DON POLLO | GERENCIA DE PLANEAMIENTO ESTRATÉGICO</small><h2>Solicitud de aprobación de bono</h2>{h(stage)} · {h(n["farm"])} · {h(period)}</td></tr><tr><td bgcolor="#ED701B" height="4" style="padding:0;font-size:1px">&nbsp;</td></tr><tr><td>{warning}<p style="line-height:1.6">{executive_html}</p><table width="100%" cellpadding="14" bgcolor="#F1F5F9"><tr><td>IMPORTE NETO PROPUESTO<h1 style="color:#094780">{money(x["net"])}</h1>{x["count"]} beneficiarios con pago · {x["lots"]} lotes · Promedio: {avg}</td></tr></table><h3 style="color:#094780">01. Distribución económica por lote</h3><table width="100%" cellspacing="0">{head(["Lote","Bono base","Importe a pagar","% del total"])}{lr}</table><h3 style="color:#094780">02. Distribución económica por cargo</h3><table width="100%" cellspacing="0">{head(["Cargo","Importe a pagar","% del total"])}{gr}</table><h3 style="color:#094780">03. Validaciones y conformidad</h3><p>Participación y asistencia registradas · Validación de Producción · Conformidad de Control de Gestión.</p><p>Conformidad registrada por: {h(n.get("actor"))}</p><p>Se adjunta el resumen ejecutivo y detalle de pago. Pendiente de aprobación gerencial.</p>{link}<p>Saludos cordiales,<br><b>Gerencia de Planeamiento Estratégico</b></p></td></tr></table></body></html>'
+        body=('PRUEBA — No constituye solicitud oficial.\n' if is_test else '')+executive_text+'\n\n'+f'Solicitud de aprobación de bono | {stage} | {n["farm"]} | {period}\nLotes: {lot_names}\nImporte neto propuesto: {money(x["net"])}\nBeneficiarios con pago: {x["count"]}\nDistribución por lote:\n'+'\n'.join(f'{r["genetic"]} {r["code"]}: {money(r["net"])} ({share(r["net"])})' for r in lots)+'\nDistribución por cargo:\n'+'\n'.join(f'{k}: {money(v)}' for k,v in sorted(x['groups'].items()))+'\nValidación de Producción y conformidad de Control de Gestión registradas.\nSe adjunta resumen ejecutivo. Pendiente de aprobación gerencial.\n'+url
     msg=EmailMessage();msg['Subject']=subject;msg['From']=sender;msg['To']=', '.join(recipients);msg['Message-ID']=f'<bonorepro-{n["id"]}@{sender.split("@")[1]}>';msg.set_content(body,cte='quoted-printable');msg.add_alternative(rich,subtype='html',cte='quoted-printable')
     cc=edited_cc(';'.join(n.get('cc',[])),recipients)
     if cc:msg['Cc']=', '.join(cc)
@@ -3580,7 +3588,10 @@ elif __name__ == "__main__":
             raw_cc=st.text_area('CC (con copia)',key='mail_cc_'+nid,placeholder='correo@donpollo.pe; otro@donpollo.pe')
             if mode=='prueba':st.caption('Prueba: asunto [PRUEBA]. En Cálculo del bono se adjunta el Excel real; verifica los destinatarios corporativos.')
             subject=st.text_input('Asunto',value=(f"Solicitud de aprobación de bono | {n['farm']} | {mail_period146(n['period'])}" if executive_notice193(n) else f"BonoRepro | {'Rectificación · ' if n.get('action')=='Rectificación registrada' else ''}{n['activity']} | {n['farm']} | {mail_period146(n['period'])}"),max_chars=180,key='mail_sub_'+nid)
-            note=st.text_area('Mensaje adicional',max_chars=1000,key='mail_note_'+nid)
+            if executive_notice193(n):
+                note=st.text_area('Mensaje del correo (editable)',value=executive_intro195(n,[lots[k]['code'] for k in p['lots']]),max_chars=4000,height=150,key='mail_intro195_'+nid,help='Puedes cambiar el saludo y toda la introducción. Los importes, lotes, validaciones y el Excel se generan automáticamente.')
+            else:
+                note=st.text_area('Mensaje adicional',max_chars=1000,key='mail_note_'+nid)
             attachments=[]
             step=next((j for j,v in enumerate(STEPS) if v[1]==n['activity']),-1)
             summary=None
