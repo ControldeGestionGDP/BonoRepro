@@ -1,4 +1,4 @@
-"""BonoRepro V1.7.0 | gestión por lote, aprobaciones y avisos corporativos.
+"""BonoRepro V1.6.0 | gestión por lote, aprobaciones y avisos corporativos.
 El diario es la única fuente de verdad. No se modifica ni borra el historial.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='1.7.0'
+VERSION144='1.6.0'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -2223,13 +2223,6 @@ elif __name__ == "__main__":
     [class*="st-key-br150_guide_"] button :is(p,span,div){white-space:normal!important;text-overflow:clip!important;overflow:visible!important;line-height:1.25!important}
     @media(max-width:480px){[class*="st-key-br150_guide_"]{padding:11px!important}.br150-guidebody strong{font-size:1rem}.br150-guidebody p{font-size:.86rem}.br150-guidehead{font-size:.70rem}}
     @media(max-width:400px){[class*="st-key-br150_guide_"] button{font-size:.72rem!important;letter-spacing:0!important;padding:4px 2px!important;white-space:nowrap!important}[class*="st-key-br150_guide_"] button :is(p,span,div){font-size:.72rem!important;letter-spacing:0!important;white-space:nowrap!important}}
-    [data-testid="stToolbar"],[data-testid="manage-app-button"],.stAppDeployButton,#MainMenu,footer{display:none!important}
-    .page146{padding:5px 0!important;background:transparent!important;box-shadow:none!important;border:0!important;min-height:0!important}
-    .page146:before,.page146:after{display:none!important}.page146 h1{font-size:1.65rem!important}
-    .context{background:#07345e;color:white!important;padding:10px 14px!important;border-radius:10px;font-size:13px!important;letter-spacing:0}
-    .task147 small,.next148 small,.k-note,.timeline-sub,.page146 p{font-size:13px!important;color:#40566b!important}
-    .st-key-br147_nav_home button{min-height:42px}.brand strong{font-size:1.3rem!important}.brand{margin-bottom:12px!important}
-    @media print{[data-testid="stSidebar"],[data-testid="stHeader"],.stButton,.stDownloadButton,.stSelectbox,.stTextInput{display:none!important}[data-testid="stMainBlockContainer"]{padding:0!important}.route146,.task147{break-inside:avoid;box-shadow:none!important}}
     </style>''',unsafe_allow_html=True)
 
     def esc(v): return html.escape(str(v))
@@ -2477,16 +2470,9 @@ elif __name__ == "__main__":
                             st.button('Entrar a modo práctica',key='enter_practice145',on_click=switch_practice145,args=(True,),use_container_width=True,help='Empieza con un registro temporal vacío, sin modificar Google Sheets ni enviar correos.')
                 if not LOCAL_DEMO and st.button('Cerrar sesión',key='br150_logout',use_container_width=True):clear_session();st.rerun()
 
-    st.markdown(f'<div class="context"><span>GRUPO DON POLLO · PLANEAMIENTO ESTRATÉGICO</span><span>{esc(u["name"])} · {esc(ROLES[u["role"]])} · {esc(u["farm"])} {" · PRÁCTICA (sin envíos reales)" if DEMO else ""}</span></div>',unsafe_allow_html=True)
-    refresh,session=st.columns([4,1],vertical_alignment='center')
-    if isinstance(store,SheetsStore):
-        age=max(0,int(time.monotonic()-SheetsStore._cache['t']))
-        refresh.caption(f'Última lectura de la base: hace {age} s · Lima')
-    else:refresh.caption('Base local · lectura de esta vista')
-    if session.button('Actualizar ↻',key='refresh17',use_container_width=True):
-        if isinstance(store,SheetsStore):SheetsStore._cache['t']=0
-        st.rerun()
-    if st.session_state.get('rt_flash'):st.toast(st.session_state.pop('rt_flash'),icon='✅')
+    st.markdown(f'<div class="context"><span>GRUPO DON POLLO &nbsp; / &nbsp; GERENCIA DE PLANEAMIENTO ESTRATÉGICO</span><span>{"ENTORNO DE PRÁCTICA" if DEMO else ""} {now():%d/%m/%Y}</span></div>',unsafe_allow_html=True)
+    if PRACTICE:st.info('Modo práctica: usa solo datos ficticios. No se guarda en Google Sheets, no se envían correos y al salir se descartan los registros.')
+    if st.session_state.get('rt_flash'):st.success(st.session_state.pop('rt_flash'))
     def email_config14():
         return {} if DEMO else st.secrets.get('email',{})
     def perform(fn,message,open_process=False):
@@ -2532,27 +2518,12 @@ elif __name__ == "__main__":
         st.session_state.rt_selected=p['id'];st.session_state.rt_nav='Expedientes';st.session_state.exp_mode145='work';st.session_state.pop('exp_view146',None)
         for k in ('exp_period','exp_farm','exp_type','exp_select'):st.session_state.pop(k,None)
         st.rerun()
-    def filtered17():
-        f=st.session_state.get('filters17',{})
-        return sorted([p for p in processes.values() if (f.get('period','Todos') in ('Todos',p['period'])) and (f.get('farm','Todas') in ('Todas',p['farm'])) and (f.get('type','Todos') in ('Todos',p['type'])) and (not f.get('query') or norm(f['query']) in norm(labels(p)))],key=lambda p:(p['period'],p['created']),reverse=True)
-    def reset17():
-        st.session_state['filters17']={}
-        for k in ('period','farm','type','query'):st.session_state.pop('filter17_'+k,None)
     def filter_processes(prefix,all_period=False):
-        f=st.session_state.setdefault('filters17',{})
-        options=['Todos',*sorted({date_today().strftime('%Y-%m'),*[p['period'] for p in processes.values()]},reverse=True)]
-        a,b,c,d=st.columns([1,1,1.4,1.4])
-        for col,k,label,opts in ((a,'period','Periodo',options),(b,'farm','Granja',['Todas',*farms]),(c,'type','Tipo de bono',['Todos',*TYPES])):
-            wk='filter17_'+k
-            if wk not in st.session_state:st.session_state[wk]=f.get(k,opts[0]) if f.get(k,opts[0]) in opts else opts[0]
-            f[k]=col.selectbox(label,opts,key=wk)
-        if 'filter17_query' not in st.session_state:st.session_state['filter17_query']=f.get('query','')
-        f['query']=d.text_input('Buscar lote',key='filter17_query',placeholder='Código de lote')
-        return filtered17()
-    def deadline17(p):
-        if p['status']!='En gestión':return p['status']
-        delta=(due(p['period'],len(p['done']))-date_today()).days
-        return ('Vencido hace '+str(-delta)+' día'+('s' if delta!=-1 else '')) if delta<0 else 'Vence hoy' if delta==0 else 'Vence en '+str(delta)+' día'+('s' if delta!=1 else '')
+        current=date_today().strftime('%Y-%m'); options=sorted({current,*[p['period'] for p in processes.values()]},reverse=True)
+        a,b,c=st.columns(3)
+        period=a.selectbox('Periodo',['Todos',*options] if all_period else options,index=0 if all_period else options.index(current),key=prefix+'_period')
+        farm=b.selectbox('Granja',['Todas',*farms],key=prefix+'_farm'); typ=c.selectbox('Tipo de bono',['Todos',*TYPES],key=prefix+'_type')
+        return sorted([p for p in processes.values() if (period=='Todos' or p['period']==period) and (farm=='Todas' or p['farm']==farm) and (typ=='Todos' or p['type']==typ)],key=lambda p:(p['period'],p['created']),reverse=True)
 
     ICONS={'folder':'<path d="M3 7h7l2 2h9v11H3z"/><path d="M3 7V4h7l2 2h7v3"/>','clock':'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/>','alert':'<path d="M12 3 2 21h20z"/><path d="M12 9v5m0 3v1"/>','check':'<circle cx="12" cy="12" r="9"/><path d="m7 12 3 3 7-7"/>','barn':'<path d="m2 10 10-7 10 7M4 9v12h16V9M9 21v-8h6v8M8 10h8"/>','list':'<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>'}
     def icon_svg(name):return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+ICONS[name]+'</svg>'
@@ -2643,12 +2614,11 @@ elif __name__ == "__main__":
             short=', '.join(codes[:6])+(' +'+str(len(codes)-6) if len(codes)>6 else '')
             with st.container(key='br147_task_'+p['id']):
                 st.markdown(f'<div class="task147"><div class="task147-head"><div><strong>{esc(p["farm"])} · {esc(p["type"])}</strong><small>{esc(mail_period146(p["period"]))} · {len(codes)} lote(s): {esc(short)}</small></div><div class="card148-status"><span class="state147 {tone}">{esc(current)}</span><small>{done}/9 realizadas</small></div></div></div>',unsafe_allow_html=True)
-                st.progress(done/9,text=f"{done} de 9 etapas · {round(done/9*100)}%")
-                with st.expander("Ver las 9 etapas"):journey145(p,embedded=True)
+                journey145(p,embedded=True)
                 if p['status']=='En gestión':
                     deadline=due(p['period'],done).strftime('%d/%m/%Y')
                     responsible=ROLES[STEPS[done][2]]
-                    st.markdown(f'<div class="next148"><div><small>Actividad actual</small><b>{esc(nextstep(p))}</b><small>{esc(responsible)} · Hasta el {deadline} · {esc(deadline17(p))}</small></div></div>',unsafe_allow_html=True)
+                    st.markdown(f'<div class="next148"><div><small>Actividad actual</small><b>{esc(nextstep(p))}</b><small>{esc(responsible)} · Hasta el {deadline}</small></div></div>',unsafe_allow_html=True)
                     if can_manage_payroll148() and payroll_pending148(p):
                         st.caption('Planilla del periodo pendiente · Gestión Humana puede cargarla desde el expediente.')
                 else:
@@ -3048,29 +3018,28 @@ elif __name__ == "__main__":
 
     nav=st.session_state.rt_nav
     if nav=='Centro de gestión':
-        head,action=st.columns([3,1.2],vertical_alignment='center')
-        with head:hero('Centro de gestión')
-        if can_create and action.button('＋ Iniciar nuevo bono',key='home_new',type='primary',use_container_width=True):
-            st.session_state.exp_mode145='new';navigate('Expedientes')
+        hero('Centro de gestión','Consulta el avance y continúa el bono desde su actividad actual.')
         live_manual(nav)
-        pending=[p for p in processes.values() if actionable148(p)]
-        st.subheader(f'Requiere tu acción · {len(pending)}')
-        st.caption('Actividades de tu perfil y granja, de todos los periodos. Usa los filtros para acotar la lista.')
-        options=['Requiere tu acción','Todos los bonos','En gestión','Vencidos','Finalizados','Pagos registrados']
-        if st.session_state.get('home_scope148')=='Mis actividades':st.session_state.home_scope148='Requiere tu acción'
-        with st.expander('Filtros y búsqueda',expanded=True):ps=filter_processes('home',True)
-        open_ps=[p for p in ps if p['status']=='En gestión'];late=[p for p in open_ps if date_today()>due(p['period'],len(p['done']))];paid=[p for p in ps if p['status']=='Pagado registrado']
-        counts=[('Todos los bonos',len(ps)),('En gestión',len(open_ps)),('Vencidos',len(late)),('Pagos registrados',len(paid))]
-        for col,(label,count) in zip(st.columns(4),counts):
-            col.button(f'{label} · {count}',key='kpi17_'+label,use_container_width=True,on_click=lambda v=label:st.session_state.update(home_scope148=v))
-        scope_view=choose_view147('home_scope148',options,default='Requiere tu acción',style='home')
-        visible={'Requiere tu acción':[p for p in ps if actionable148(p)],'Todos los bonos':ps,'En gestión':open_ps,'Vencidos':late,'Finalizados':[p for p in ps if p['status']!='En gestión'],'Pagos registrados':paid}[scope_view]
+        ps=filter_processes('home');open_ps=[p for p in ps if p['status']=='En gestión']; late=[p for p in open_ps if date_today()>due(p['period'],len(p['done']))];paid=[p for p in ps if p['status']=='Pagado registrado']
+        with st.container(key='rt_kpis_1800'):
+            for col,values in zip(st.columns(4),[('Expedientes',len(ps),'En la selección','folder','#094780','#e6f0fa'),('En gestión',len(open_ps),'Por completar','clock','#bd560c','#fff0e3'),('Vencidos',len(late),'Requieren atención','alert','#b73943','#fdebed'),('Pagos registrados',len(paid),'Constancias registradas','check','#16845d','#e3f5eb')]):
+                with col:kpi(*values)
+        if can_create:
+            head,action=st.columns([3,1.2],vertical_alignment='center')
+            head.subheader('Línea de tiempo de bonos')
+            if action.button('＋ Iniciar nuevo bono',key='home_new',type='primary',use_container_width=True):
+                st.session_state.exp_mode145='new';navigate('Expedientes')
+        else:st.subheader('Línea de tiempo de bonos')
+        legend148()
+        options=['Todos los bonos','Mis actividades','Finalizados']
+        scope_view=choose_view147('home_scope148',options,default='Todos los bonos',style='home')
+        if scope_view=='Mis actividades':visible=[p for p in ps if actionable148(p)]
+        elif scope_view=='Finalizados':visible=[p for p in ps if p['status']!='En gestión']
+        else:visible=ps
         # Open first, overdue/observed first, then by deadline; closed newest first as supplied by filters.
         visible=sorted(visible,key=lambda p:(0 if p['status']=='En gestión' else 1,0 if actionable148(p) else 1,0 if status(p) in ('Vencido','Observado') else 1,due(p['period'],len(p['done'])) if p['status']=='En gestión' else date_today()))
         if not visible:
-            empty('Sin bonos en esta selección','No hay actividades que coincidan con esta vista.')
-            st.button('Limpiar filtros',key='clear17',on_click=reset17)
-            if can_create and st.button('Crear bono',key='create_empty17'):st.session_state.exp_mode145='new';navigate('Expedientes')
+            empty('Sin bonos en esta selección','Ajusta los filtros o inicia un bono si tienes permisos.')
         else:
             page_size=6
             pages=list(range(1,(len(visible)+page_size-1)//page_size+1));page_key='home_page148_'+scope_view
@@ -3088,14 +3057,9 @@ elif __name__ == "__main__":
             create_process_ui(expanded=True)
         else:
             # El Centro de gestión concentra seguimiento y filtros.
-            with st.expander('Filtros y búsqueda',expanded=False):ps=filter_processes('exp',True)
-            selected=st.session_state.get('rt_selected')
-            if selected in processes and selected not in {p['id'] for p in ps}:
-                st.caption('Se incluye el expediente abierto directamente, aunque esté fuera del filtro.')
-                ps.insert(0,processes[selected])
+            ps=sorted(processes.values(),key=lambda p:(p['status']=='En gestión',p['period'],p['created']),reverse=True)
             if not ps:
-                empty('Sin expedientes','Inicia un bono o limpia los filtros.')
-                st.button('Limpiar filtros',key='clear_exp17',on_click=reset17)
+                empty('Sin expedientes','Inicia un bono para comenzar.')
                 if can_create and st.button('Iniciar nuevo bono',key='new_empty145',type='primary'):
                     st.session_state.exp_mode145='new';st.rerun()
             else:
@@ -3195,7 +3159,6 @@ elif __name__ == "__main__":
                             target=st.selectbox('Actividad a devolver',list(range(i)),format_func=lambda j:f'{j+1}. {STEPS[j][1]}',key='target146_'+pid+'_'+str(p['revision']))
                         descriptions={'Registrar observación':'Mantiene el bono en la actividad actual.','Devolver actividad anterior':'Anula las validaciones posteriores y vuelve a la actividad seleccionada.','Cancelar expediente':'Cierra el expediente sin continuar el pago.','No aplica pago':'Registra que este bono no corresponde.','Retirar expediente incorrecto':'Lo retira de la vista operativa, sin borrar la auditoría.'}
                         st.caption(descriptions[action])
-                        st.write(f'{p["farm"]} · {p["period"]} · {p["type"]} · Lotes: {labels(p)} · {i}/9 etapas')
                         with st.form('action_form146_'+pid+'_'+str(p['revision'])+'_'+action):
                             why=st.text_area('Sustento obligatorio',max_chars=500,height=80,key='br150_actionref_'+pid+'_'+str(p['revision'])+'_'+action)
                             accept=st.checkbox('Confirmo esta acción.') if action!='Registrar observación' else True
@@ -3220,9 +3183,7 @@ elif __name__ == "__main__":
                 if rows:st.dataframe(rows,hide_index=True,use_container_width=True)
                 else:empty('Sin historial en esta selección','Cambia los filtros para consultar otros periodos.')
             else:
-                if journal:
-                    st.download_button('Descargar auditoría Excel',book15('Auditoria',['Fecha','Expediente','Acción','Revisión','Usuario','Perfil','Sustento'],[[e['timestamp'],e['entity_id'],e['event_type'],e['revision'],e['actor'],ROLES.get(e['role'],e['role']),json.loads(e['payload_json']).get('evidence',e['event_type'])] for e in reversed(journal)],{},['Registro de actividades de la selección actual.']),file_name='BonoRepro_Auditoria.xlsx',key='audit17')
-                    st.dataframe([{'Fecha':e['timestamp'],'Expediente':e['entity_id'],'Acción':e['event_type'],'Revisión':e['revision'],'Usuario':e['actor'],'Perfil real':ROLES.get(e['role'],e['role']),'Sustento':json.loads(e['payload_json']).get('evidence',e['event_type'])} for e in reversed(journal)],hide_index=True,use_container_width=True)
+                if journal:st.dataframe([{'Fecha':e['timestamp'],'Expediente':e['entity_id'],'Acción':e['event_type'],'Revisión':e['revision'],'Usuario':e['actor'],'Perfil real':ROLES.get(e['role'],e['role']),'Sustento':json.loads(e['payload_json']).get('evidence',e['event_type'])} for e in reversed(journal)],hide_index=True,use_container_width=True)
                 else:empty('Sin actividades registradas','El historial se actualiza al realizar cada actividad.')
         elif rows:st.dataframe(rows,hide_index=True,use_container_width=True)
         else:empty('Sin historial en esta selección','Cambia los filtros para consultar otros periodos.')
