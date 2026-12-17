@@ -2533,13 +2533,18 @@ elif __name__ == "__main__":
         st.session_state.rt_flash=message;st.rerun()
 
     def stage_mail_ui(p):
-        notices=[n for n in state.get('notices14',{}).values() if n['pid']==p['id'] and n.get('activity') and (u['role']=='admin' or n.get('actor')==u['login'])]
-        if not notices:return
-        notices.sort(key=lambda n:n['created'],reverse=True)
+        # Only the completion that produced the current process revision is eligible.
+        # Never fall back to older notices, even for administrators.
+        completed=len(p['done'])
+        if not completed or p['status'] not in ('En gestión','Pagado registrado'):return
+        step=completed-1
+        ev=next((e for e in reversed(state['events']) if e['entity_id']==p['id'] and e['revision']==p['revision'] and e['event_type'] in ('COMPLETE','APPROVAL14')),None)
+        if not ev or json.loads(ev['payload_json']).get('step')!=step:return
+        nid=ev['event_id'];n=state.get('notices14',{}).get(nid)
+        if not n or n.get('activity')!=STEPS[step][1] or not (u['role']=='admin' or n.get('actor')==u['login']):return
         with st.expander('Notificar actividad realizada por correo',expanded=True):
-            lookup={n['id']:n for n in notices}
-            nid=st.selectbox('Actividad registrada',list(lookup),format_func=lambda k:lookup[k]['activity']+' · '+lookup[k]['state'],key='stage_mail_'+p['id'])
-            n=lookup[nid];d=notice_delivery146(n);mode=d['mode'];cfg=email_config14()
+            st.markdown('**Actividad completada: '+STEPS[step][1]+'**')
+            d=notice_delivery146(n);mode=d['mode'];cfg=email_config14()
             st.caption('Siguiente responsable: '+ROLES.get(n.get('next_role146',n['role']),'—')+' · '+MAIL_MODES146[mode])
             if n['state']!='Pendiente':st.info('Estado del aviso: '+n['state']);return
             raw=st.text_area('Para (correos corporativos)',value='; '.join(d['recipients']),key='mail_to_'+nid,disabled=mode=='prueba')
