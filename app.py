@@ -1,4 +1,4 @@
-"""BonoRepro V1.4.9 | gestión por lote, aprobaciones y avisos corporativos.
+"""BonoRepro V1.5.0 | gestión por lote, aprobaciones y avisos corporativos.
 El diario es la única fuente de verdad. No se modifica ni borra el historial.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='1.4.9'
+VERSION144='1.5.0'
 
 def diagnostic144(exc):
     import traceback
@@ -1074,6 +1074,24 @@ def matrix13(kind,pr,s,period='',start='',end='',filled=False):
                 if c.column==1:c.number_format='@'
                 if sheet==sh and ((ispart and c.column>=5) or (not ispart and c.column>=3 and (c.column-3)%4==0)):c.number_format='0.00%'
                 if c.row%2==0:c.fill=PatternFill('solid',fgColor='F1F6FA')
+                if sheet==sh and ((ispart and c.column>=4) or (not ispart and c.column>=5 and (c.column-5)%4 in (0,1))):
+                    c.fill=PatternFill('solid',fgColor='FFF3E8')
+    info=w.create_sheet('Instrucciones')
+    info.append(['BonoRepro | Cómo completar '+kind])
+    info.column_dimensions['A'].width=105
+    instructions=(
+        ['1. Revisa los trabajadores de la planilla seleccionada. No cambies los DNI, nombres, columnas ni la hoja Control.',
+         '2. Completa CARGO BONO (columna naranja) con el cargo que corresponde a la evaluación.',
+         '3. Escribe la participación como porcentaje de Excel, por ejemplo 75%. Deja en blanco o cero los lotes donde no participó.',
+         '4. Guarda el archivo .xlsx y súbelo al mismo expediente.'] if ispart else
+        ['1. Revisa los trabajadores y el periodo de evaluación. No cambies los DNI, lotes, encabezados ni la hoja Control.',
+         '2. Completa Faltas confirmadas en las celdas naranjas únicamente para los lotes con participación.',
+         '3. Verifica los valores sugeridos; escribe un sustento si difieren o faltan datos del intervalo. No supongas cero.',
+         '4. Guarda el archivo .xlsx y súbelo al mismo expediente.'])
+    for line in instructions:
+        info.append([line]);info.cell(info.max_row,1).alignment=Alignment(wrap_text=True);info.row_dimensions[info.max_row].height=32
+    info['A1'].fill=PatternFill('solid',fgColor='094780');info['A1'].font=Font(color='FFFFFF',bold=True)
+    meta.sheet_state='hidden'
     buf=io.BytesIO();w.save(buf);return buf.getvalue()
 
 def parse_matrix13(blob,kind,pr,s,period='',start='',end=''):
@@ -1509,7 +1527,7 @@ def book15(title,headers,rows,meta,instructions):
         for row in sh.iter_rows(min_row=2,max_row=sh.max_row,min_col=j,max_col=j):
             c=row[0];c.number_format='@';c.alignment=Alignment(vertical='center',wrap_text=True)
             if isinstance(c.value,str):c.data_type='s'
-            if j==len(headers) or (title=='Lotes' and j==2):c.fill=PatternFill('solid',fgColor='FFF3E8')
+            if j==len(headers) or title=='Lotes':c.fill=PatternFill('solid',fgColor='FFF3E8')
     if title=='Lotes':
         dv=DataValidation(type='list',formula1='"ROSS,COBB,Por confirmar"',allow_blank=True);dv.showErrorMessage=True;sh.add_data_validation(dv);dv.add('B2:B101')
     info=w.create_sheet('Instrucciones');info.append(['BonoRepro | Cómo completar']);info.column_dimensions['A'].width=100
@@ -2148,27 +2166,130 @@ elif __name__ == "__main__":
       .mark{width:44px;height:44px}
     }
     @media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important;animation:none!important}}
+
+    /* V1.5.0 — focused training and compact account rail */
+    [data-testid="stSidebar"] .stLinkButton a{
+       display:flex!important;justify-content:flex-start!important;align-items:center!important;gap:10px;
+       min-height:44px!important;padding:8px 12px!important;border-radius:14px!important;
+       background:#eaf7f0!important;border:1px solid #cde9d8!important;color:#145f43!important;text-decoration:none!important;font-weight:650
+    }
+    [data-testid="stSidebar"] .stLinkButton a > :is(div,span){justify-content:flex-start!important;margin-inline:0!important}
+    [data-testid="stSidebar"] .stLinkButton a:hover{background:#daefe3!important}
+    [data-testid="stSidebar"] .st-key-toggle_guide150 button{background:#eaf1f8!important;border:1px solid #d8e5f0!important;color:#094780!important}
+    [data-testid="stSidebar"] [data-testid="stExpander"]{border:1px solid #dbe5ed!important;border-radius:15px!important;background:#fff!important;box-shadow:0 2px 8px #17354e0d!important}
+    [data-testid="stSidebar"] [data-testid="stExpander"] summary{border-radius:15px!important;padding:12px!important;color:#17354e!important}
+    [data-testid="stSidebar"] [data-testid="stExpander"] button{min-height:40px!important;font-size:.85rem!important}
+    [data-testid="stSidebar"] [data-testid="stExpander"] [data-testid="stCaptionContainer"] p{color:#4d6579!important}
+    [class*="st-key-br150_guide_"]{background:#fffdfb!important;border:1px solid #eccbd0!important;border-left:4px solid #c82d3e!important;padding:16px!important;border-radius:18px!important;box-shadow:0 5px 13px #8b263216!important;margin:5px 0 12px!important}
+    .br150-guidehead{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;color:#a12639;font-size:.76rem;line-height:1.4;font-weight:700;letter-spacing:.02em}
+    .br150-guidebody strong{display:block;color:#094780;font-size:1.12rem;margin:8px 0 5px}
+    .br150-guidebody p{color:#294860;font-size:.95rem;margin:0 0 8px;line-height:1.5}
+    .br150-guidehint{font-size:.78rem;color:#784752;line-height:1.4}
+    .br150-mock{background:#f1f6fa;padding:15px;border-radius:14px;color:#4d6579;font-size:.72rem;font-weight:650}
+    .br150-mock>div{border:3px solid #c82d3e;background:white;border-radius:11px;padding:14px;margin-top:8px;color:#094780;font-size:1rem}
+    [class*="st-key-br150_guide_"] [data-testid="stHorizontalBlock"]{gap:.5rem!important;flex-wrap:nowrap!important}
+    [class*="st-key-br150_guide_"] [data-testid="stColumn"]{min-width:0!important;flex:1 1 0!important;width:auto!important}
+    [class*="st-key-br150_guide_"] button{min-height:40px!important;font-size:.81rem!important;padding:5px 4px!important;white-space:normal!important}
+    [class*="st-key-br150_guide_"] button :is(p,span,div){white-space:normal!important;text-overflow:clip!important;overflow:visible!important;line-height:1.25!important}
+    @media(max-width:480px){[class*="st-key-br150_guide_"]{padding:11px!important}.br150-guidebody strong{font-size:1rem}.br150-guidebody p{font-size:.86rem}.br150-guidehead{font-size:.70rem}}
+    @media(max-width:400px){[class*="st-key-br150_guide_"] button{font-size:.72rem!important;letter-spacing:0!important;padding:4px 2px!important;white-space:nowrap!important}[class*="st-key-br150_guide_"] button :is(p,span,div){font-size:.72rem!important;letter-spacing:0!important;white-space:nowrap!important}}
     </style>''',unsafe_allow_html=True)
 
     def esc(v): return html.escape(str(v))
     def brand():
         st.markdown('''<div class="brand"><div class="mark"><svg viewBox="0 0 32 32" fill="none"><rect x="4" y="5" width="24" height="22" rx="5" stroke="#094780" stroke-width="2"/><path d="M9 16l5 5 9-10" stroke="#ed701b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 5v4m12-4v4" stroke="#094780" stroke-width="2" stroke-linecap="round"/></svg></div><div><strong>BonoRepro</strong><small>Pago de bonos de reproductoras</small></div></div>''',unsafe_allow_html=True)
     def hero(title,sub=''): st.markdown(f'<div class="page146"><h1>{esc(title)}</h1>'+ (f'<p>{esc(sub)}</p>' if sub else '')+'</div>',unsafe_allow_html=True)
+    # Manual independent of the operational state. It changes only tutorial
+    # session keys, never submits a form, writes a record or sends notices.
+    def key150(prefix):
+        return '[class*="st-key-'+prefix+'"]'
+    def step150(title,description,*prefixes):
+        return (title,description,','.join(key150(k) for k in prefixes))
+    def fallback150(target,fallback):
+        # Highlight the prerequisite until the next control actually exists.
+        return key150(target)+',body:not(:has('+key150(target)+')) '+key150(fallback)
+    def tour150(context,title,steps,standalone=False):
+        if not steps or (not standalone and not st.session_state.get('rt_live_manual',False)):return
+        tag=hashlib.sha256(context.encode()).hexdigest()[:16]
+        slot='br150_lesson_pos' if standalone else 'br150_live_pos'
+        saved=st.session_state.get(slot,('',0))
+        idx=min(saved[1],len(steps)-1) if saved[0]==tag else 0
+        st.session_state[slot]=(tag,idx)
+        name,description,selector=steps[idx]
+        with st.container(key='br150_guide_'+tag):
+            st.markdown(f'<div class="br150-guidehead"><span>{"MANUAL INTERACTIVO" if standalone else "GUÍA EN VIVO"} · {esc(title)}</span><b>{idx+1} / {len(steps)}</b></div><div class="br150-guidebody"><strong>{esc(name)}</strong><p>{esc(description)}</p><div class="br150-guidehint">'+('Ejemplo visual · no modifica ningún expediente.' if standalone else 'Busca el marco rojo en esta pantalla. Si está más abajo, desplázate hasta él. Los botones de la guía no guardan datos.')+'</div></div>',unsafe_allow_html=True)
+            if standalone:
+                st.markdown(f'<div class="br150-mock"><span>CONTROL QUE DEBES USAR</span><div>{esc(name)}</div></div>',unsafe_allow_html=True)
+            else:
+                # All selectors are constant app-owned strings, never user input.
+                if selector:st.markdown('<style>'+selector+'{outline:3px solid #c82d3e!important;outline-offset:3px!important;border-radius:12px!important;scroll-margin-top:100px!important;box-shadow:0 0 0 6px #c82d3e18!important}</style>',unsafe_allow_html=True)
+            st.progress((idx+1)/len(steps))
+            a,b,c=st.columns([1,1,1])
+            def move(n):st.session_state[slot]=(tag,n)
+            a.button('Anterior',key='br150_prev_'+tag,disabled=idx==0,on_click=move,args=(max(0,idx-1),),use_container_width=True)
+            if idx<len(steps)-1:b.button('Siguiente',key='br150_next_'+tag,on_click=move,args=(idx+1,),use_container_width=True)
+            else:b.button('Reiniciar' if standalone else 'Finalizar',key='br150_end_'+tag,on_click=(lambda:move(0)) if standalone else close_guide150,use_container_width=True)
+            if not standalone:c.button('Cerrar',key='br150_close_'+tag,on_click=close_guide150,use_container_width=True)
+    def close_guide150():
+        st.session_state.rt_live_manual=False;st.session_state.pop('br150_live_pos',None)
+    def toggle_guide150():
+        if st.session_state.get('rt_live_manual',False):close_guide150()
+        else:st.session_state.rt_live_manual=True;st.session_state.pop('br150_live_pos',None)
+
+    def create_guide150(method=None):
+        steps=[
+            step150('Granja del expediente','Selecciona la granja donde se evaluarán los lotes.','new_pr_farm'),
+            step150('Periodo y tipo de bono','Indica año, mes y la etapa del bono: levante, primera o segunda etapa.','new_year15','new_month15','new_type15'),
+            step150('Lotes del bono','Selecciona los lotes existentes, todos los disponibles o activa Agregar otros lotes por texto o Excel.','new_lots15_','all_lots147_','new_add15_'),
+            ('Ingreso de nuevos lotes','Activa Agregar otros lotes si necesitas incluir códigos nuevos. Elige escribir o pegar códigos, o importar Excel.',key150('new15_')+'[class*="_method"]'+',body:not(:has('+key150('new15_')+'[class*="_method"])) '+key150('new_add15_'))]
+        if method=='Importar Excel':
+            steps.extend([('Descargar formato de lotes','El formato corresponde a la granja seleccionada. Completa código y genética en las celdas naranjas; una fila por lote.',key150('new15_')+'[class*="_download"]'),('Subir formato de lotes','Guarda el Excel y súbelo aquí. Se reutilizan los lotes existentes y se validan los nuevos.',key150('new15_')+'[class*="_file_"]')])
+        elif method=='Escribir o pegar códigos':
+            steps.append(('Escribir lotes y genética','Pega los números separados por comas o líneas y selecciona su genética. Para genéticas diferentes, utiliza Excel.',key150('new15_')+'[class*="_codes_"],'+key150('new15_')+'[class*="_gen_"]'))
+        elif method is None:
+            steps.append(('Completar lotes','Si vas a importar Excel, descarga el formato, completa códigos y genética y súbelo al mismo expediente.',''))
+        steps.append(step150('Crear y continuar','Verifica qué lotes incluye el expediente y pulsa Crear y continuar al cierre de lotes. No se crean bonos sin lotes válidos.','create15'))
+        return steps
+    def payroll_guide150():
+        return [
+            ('Planilla de Gestión Humana','Abre Planilla de Gestión Humana si está cerrada. Sube el Excel habitual, hoja BD; no necesitas preparar otro archivo.','[data-testid="stExpander"]:has('+key150('br147_payroll')+')'),
+            ('Planilla autorizada','Revisa el periodo, las alertas y los trabajadores identificados. Confirma la identidad y guarda la versión solo después de validar los datos.',fallback150('id_confirm_','master_upload'))]
+    def activity_guide150(i,excel=False,has_payroll=True):
+        if i in (0,1):
+            steps=[step150('Sustento de la actividad','Elige una constancia común para todos los lotes o Excel por lote para registrar referencias individuales.','stage15_mode_')]
+            if excel:
+                steps.extend([step150('Descargar formato precargado','El Excel ya contiene los lotes y su genética. Completa los sustentos en las celdas naranjas; conserva la estructura.','stage15_down_'),step150('Subir formato completado','Guarda el archivo .xlsx y cárgalo aquí. Corrige los errores indicados antes de continuar.','stage15_up_'),step150('Confirmar y continuar','Con todos los lotes validados, confirma la actividad. Se abrirá el siguiente paso.','stage15_save_')])
+            else:
+                steps.append(('Referencia y confirmación','Escribe una referencia de cierre o envío que sea válida para todos los lotes y confirma. El sistema registra la actividad y abre la siguiente.', '[data-testid="stForm"]:has('+key150('stage15_ref_')+')'))
+            return steps
+        if i==2:
+            if not has_payroll:return [('Requisito: planilla','Gestión Humana debe importar una planilla autorizada. Si no tienes permiso, solicita su carga antes de continuar.','[data-testid="stExpander"]:has('+key150('br147_payroll')+')')]
+            return [step150('Planilla de referencia','Elige el periodo de planilla autorizado para identificar a los trabajadores.','part_period_'),step150('Descargar participantes','El formato contiene DNI, nombres, cargos y una columna por lote. Completa cargo de bono y porcentajes; deja en blanco los lotes donde no participó.','dpart_'),step150('Subir participantes','Carga el libro completado; revisa que todas las asignaciones sean válidas.','upart_'),('Confirmar participantes','Revisa las asignaciones importadas, marca la confirmación y registra participantes. Si no ves la confirmación, corrige o carga el archivo primero.',fallback150('sp_','upart_')+','+key150('cp_'))]
+        if i==3:
+            return [step150('Intervalo de evaluación','Define el mes inicial y final del periodo real de asistencia.','att_start_','att_end_'),step150('Descargar asistencia','La matriz ya incluye participantes y faltas sugeridas. Completa faltas confirmadas y sustento de las diferencias; nunca supongas cero si falta información.','datt_'),step150('Subir asistencia','Guarda y sube el Excel completado. Revisa los registros y corrige cualquier observación.','uatt_'),('Confirmar asistencia','Una vez revisadas las faltas reales y sus sustentos, marca la confirmación y registra la actividad.',fallback150('sa_','uatt_')+','+key150('ca_'))]
+        if i==4:
+            return [step150('Excel original de cálculo','Sube el Excel HC de bonos recalculado y guardado para la granja y etapa. Se usa el original para conciliar la fuente y los pagos previos.','calc13_input_'),('Verificar lotes y columnas','Si aparecen varias columnas para un lote, elige la correspondiente. Revisa la propuesta económica; si hay diferencias, corrige el Excel original.',key150('calc13_col_')+','+key150('calc13_pay_')+','+fallback150('calc13_ref_','calc13_input_')),('Registrar propuesta conciliada','Ingresa la referencia, confirma los criterios y pagos anteriores y registra la propuesta solo si la conciliación es válida.',fallback150('calc13_save_','calc13_input_')+','+key150('calc13_ref_')+','+key150('calc13_ok_'))]
+        name={5:'Validar cálculo',6:'Consolidar bono',7:'Aprobar incentivo',8:'Registrar pago'}[i]
+        return [step150('Ver distribución y cálculo','Abre el detalle y verifica los importes conciliados por lote y trabajador.','show_approval146_'),(name,('Registra el sustento del pago ya efectuado fuera de BonoRepro; la aplicación no transfiere dinero.' if i==8 else 'Escribe el sustento de la decisión, marca la confirmación y registra la actividad. Solo confirma si los importes son correctos.'),'[data-testid="stForm"]:has('+key150('br150_approvalref_')+')')]
+
     def live_manual(page,force=False):
-        if not force and not st.session_state.get('rt_live_manual', False):
-            return
-        guides={
-            'Centro de gestión':('Manual en vivo · Centro de gestión','Consulta la línea de tiempo de cada bono.',['Filtra por periodo, granja y tipo de bono.','Verde: listo; naranja: actividad actual; rojo: aún no realizado. El estado Vencido señala una fecha incumplida.','Abre el expediente para ejecutar la actividad que te corresponda.'],'Consejo: usa Mis actividades si necesitas trabajar solo los bonos que requieren tu intervención.'),
-            'Flujo de bonos':('Manual en vivo · Flujo de bonos','Entiende en qué etapa va cada expediente.',['Filtra por periodo, granja o tipo de bono para centrarte en lo que necesitas.','Abre un expediente y revisa la línea de tiempo para saber qué actividad sigue.','Cada bloque representa una fase del proceso: preparar, validar y aprobar/pagar.'],'Consejo: si una etapa fue observada, revísala antes de continuar.'),
-            'Catálogo de lotes':('Manual en vivo · Catálogo de lotes','Gestiona el catálogo operativo con enfoque en lotes.',['Selecciona la granja y registra únicamente los lotes que participarán en el bono.','Si el lote fue registrado por error, un administrador puede retirarlo dejando trazabilidad.','Desde aquí puedes iniciar el expediente cuando ya tengas los lotes definidos.'],'Consejo: usa los lotes como unidad principal; los galpones son solo referencia histórica.'),
-            'Expedientes':('Manual en vivo · Expedientes','Continúa siempre desde la actividad habilitada. Las demás esperan su turno.',['Crea el expediente eligiendo granja, tipo de bono y lotes involucrados.','En participantes y asistencia, Gestión Humana puede cargar su planilla habitual desde el mismo expediente. Descarga los formatos según la etapa.','Confirma la actividad actual; el sistema habilita automáticamente la siguiente.'],'Consejo: si te equivocas, no avances la etapa; observa o solicita devolución.'),
-            'Maestro de personal':('Manual en vivo · Maestro de personal','Carga la planilla base que servirá para validar participantes y asistencia.',['Importa el archivo habitual de Gestión Humana.','Revisa alertas por DNI, duplicados o estructura inválida antes de guardar.','Trabaja siempre con la versión más reciente del periodo correspondiente.'],'Consejo: no prepares una base especial para bonos; usa la planilla habitual y deja que BonoRepro la valide.'),
-            'Histórico y auditoría':('Manual en vivo · Histórico y auditoría','Consulta trazabilidad y exporta seguimiento.',['Usa los filtros para revisar expedientes por periodo o granja.','Descarga el reporte operativo; los perfiles autorizados también pueden consultar las versiones de planillas guardadas.','Revisa el histórico de actividades para entender quién hizo cada cambio.'],'Consejo: esta sección es la mejor evidencia cuando necesitas sustentar una observación o retraso.'),
-            'Más herramientas':('Manual en vivo · Más herramientas','Accede al calendario, administración, notificaciones y tutoriales.',['Consulta el calendario y el catálogo de lotes cuando sea necesario.','Si eres administrador, revisa notificaciones y registros retirados.','Usa el manual para capacitar a nuevos usuarios.'],'Consejo: activa o desactiva este manual desde el menú lateral cuando ya domines la aplicación.')
-        }
-        title,desc,steps,tip=guides.get(page,('Manual en vivo','Guía rápida de uso.',[],''))
-        items=''.join(f'<li>{esc(s)}</li>' for s in steps)
-        st.markdown(f'<div class="guide"><h4>{esc(title)}</h4><p>{esc(desc)}</p><ol>{items}</ol><div class="tip">{esc(tip)}</div></div>',unsafe_allow_html=True)
+        guide={
+            'Centro de gestión':[step150('Filtrar los bonos','Selecciona periodo, granja y tipo de bono para revisar el seguimiento.','home_period','home_farm','home_type'),step150('Elegir la vista','Consulta todos los bonos, tus actividades pendientes o los finalizados. Verde: listo; naranja: actual; rojo: pendiente.','home_scope148'),('Abrir o iniciar un bono','Abre desde la tarjeta del expediente. Si no hay bonos, ajusta los filtros o inicia uno si tienes permisos.',key150('open_')+','+key150('home_new'))],
+            'Catálogo de lotes':[step150('Seleccionar granja','Elige la granja cuyos lotes necesitas consultar o registrar.','catalog_farm'),('Registrar lotes','Abre Registrar lotes. Puedes pegar códigos o descargar y subir un Excel. Los existentes se reutilizan.','[data-testid="stExpander"]:has('+key150('catalog15_')+')'),step150('Buscar y consultar','Escribe un número de lote o abre el expediente vinculado.','lot_search_','catalog_check146_')],
+            'Histórico y auditoría':[step150('Filtrar el historial','Selecciona periodo, granja y tipo. Puedes consultar todos los periodos.','history_period','history_farm','history_type'),step150('Exportar seguimiento','Descarga el Excel operativo si hay expedientes en la selección.','report_operativo'),step150('Consultar actividades','Si tu perfil permite auditoría, cambia a Registro de actividades; consulta también las planillas guardadas cuando corresponda.','hist146')]
+        }.get(page,[])
+        tour150(page,page,guide,force)
+    def manual_library150():
+        st.markdown('Selecciona un tema para aprender sin crear ni modificar ningún bono. Para ver los controles reales en tu pantalla, activa **Manual en vivo** en el menú lateral.')
+        lessons={'Crear nuevo bono':create_guide150(),'Planilla de Gestión Humana':payroll_guide150()}
+        for i in range(len(STEPS)):
+            lessons[f'{i+1}. {STEPS[i][1]}']=activity_guide150(i,excel=i in (0,1))
+        lessons['Cierre y envío con constancia común']=activity_guide150(0,excel=False)
+        lesson=st.selectbox('¿Qué quieres aprender?',list(lessons),key='br150_lesson')
+        tour150('lesson:'+lesson,lesson,lessons[lesson],standalone=True)
+        if st.button('Activar guía en Expedientes →',type='primary',key='br150_activate',use_container_width=True):
+            st.session_state.rt_live_manual=True;st.session_state.pop('br150_live_pos',None)
+            st.session_state.rt_nav='Expedientes';st.rerun()
 
     LOCAL_DEMO=os.getenv('REPROTRACK_DEMO','').strip()=='1'
     DEMO=LOCAL_DEMO
@@ -2279,22 +2400,24 @@ elif __name__ == "__main__":
             if st.button(p,icon=':material/'+nav_icons[p]+':',key='nav_'+p,use_container_width=True,type='primary' if st.session_state.rt_nav==p else 'secondary'):
                 st.session_state.rt_nav=p;st.rerun()
         st.divider()
-        st.checkbox('Mostrar manual en vivo',key='rt_live_manual',help='Activa guías breves y didácticas dentro de cada módulo.')
-        st.markdown('**'+esc(u['name'])+'**')
-        st.caption(ROLES[u['role']]+' · '+u['farm'])
-        if u['role']=='admin':
-            if not DEMO:
-                mode_label=MAIL_MODES146[mail_policy146(state)['mode']]
-                st.caption('Correos: '+mode_label)
-                if st.button('Configurar correos',key='sidebar_mail146',use_container_width=True):
-                    st.session_state['tools_view146']='Correos';st.session_state.rt_nav='Más herramientas';st.rerun()
-            if not LOCAL_DEMO:
-                if PRACTICE:
-                    st.warning('Práctica temporal · sin cambios reales')
-                    st.button('Salir de práctica',key='leave_practice145',on_click=switch_practice145,args=(False,),use_container_width=True,help='Descarta todos los registros temporales.')
-                else:
-                    st.button('Entrar a modo práctica',key='enter_practice145',on_click=switch_practice145,args=(True,),use_container_width=True,help='Empieza con un registro temporal vacío, sin modificar Google Sheets ni enviar correos.')
-        if not LOCAL_DEMO and st.button('Cerrar sesión',use_container_width=True):clear_session();st.rerun()
+        st.caption('AYUDA')
+        st.button('Cerrar guía en vivo' if st.session_state.get('rt_live_manual') else 'Manual en vivo',key='toggle_guide150',icon=':material/help_outline:',on_click=toggle_guide150,use_container_width=True)
+        st.link_button('Ayuda por WhatsApp','https://wa.me/51977321232',icon=':material/chat:',use_container_width=True)
+        with st.expander(u['name'],expanded=False,icon=':material/account_circle:'):
+            st.caption(ROLES[u['role']]+' · '+u['farm'])
+            if u['role']=='admin':
+                if not DEMO:
+                    mode_label=MAIL_MODES146[mail_policy146(state)['mode']]
+                    st.caption('Correos: '+mode_label)
+                    if st.button('Configurar correos',key='sidebar_mail146',use_container_width=True):
+                        st.session_state['tools_view146']='Correos';st.session_state.rt_nav='Más herramientas';st.rerun()
+                if not LOCAL_DEMO:
+                    if PRACTICE:
+                        st.warning('Práctica temporal · sin cambios reales')
+                        st.button('Salir de práctica',key='leave_practice145',on_click=switch_practice145,args=(False,),use_container_width=True,help='Descarta todos los registros temporales.')
+                    else:
+                        st.button('Entrar a modo práctica',key='enter_practice145',on_click=switch_practice145,args=(True,),use_container_width=True,help='Empieza con un registro temporal vacío, sin modificar Google Sheets ni enviar correos.')
+            if not LOCAL_DEMO and st.button('Cerrar sesión',key='br150_logout',use_container_width=True):clear_session();st.rerun()
 
     st.markdown(f'<div class="context"><span>GRUPO DON POLLO &nbsp; / &nbsp; GERENCIA DE PLANEAMIENTO ESTRATÉGICO</span><span>{"ENTORNO DE PRÁCTICA" if DEMO else ""} {now():%d/%m/%Y}</span></div>',unsafe_allow_html=True)
     if PRACTICE:st.info('Modo práctica: usa solo datos ficticios. No se guarda en Google Sheets, no se envían correos y al salir se descartan los registros.')
@@ -2487,6 +2610,12 @@ elif __name__ == "__main__":
         if not can_create:return
         with st.container(key='create146'):
             st.subheader('Configurar nuevo bono');st.caption('Selecciona la granja, el periodo y los lotes. Puedes incorporar nuevos lotes sin salir de esta pantalla.')
+            guide_farm=st.session_state.get('new_pr_farm') or farms[0];guide_typ=st.session_state.get('new_type15') or TYPES[0]
+            guide_suffix=guide_farm+'_'+guide_typ
+            guide_eligible=any(v['farm']==guide_farm and not any(k in pr['lots'] and pr['type']==guide_typ and pr['status']!='Cancelado' for pr in processes.values()) for k,v in lots.items())
+            guide_add=st.session_state.get('new_add15_'+guide_suffix,not guide_eligible)
+            guide_method=st.session_state.get('new15_'+guide_suffix+'_method','Escribir o pegar códigos') if guide_add else 'Sin lotes nuevos'
+            tour150('create:'+guide_suffix,'Crear nuevo bono',create_guide150(guide_method))
             farm=st.selectbox('Granja del expediente',farms,key='new_pr_farm')
             a,b=st.columns(2);year=a.number_input('Año',min_value=2000,max_value=2099,value=date_today().year,step=1,key='new_year15');month=b.selectbox('Mes',list(range(1,13)),index=date_today().month-1,format_func=lambda m:f'{m:02}',key='new_month15')
             typ=st.selectbox('Tipo de bono',TYPES,key='new_type15');eligible={k:v for k,v in lots.items() if v['farm']==farm and not any(k in pr['lots'] and pr['type']==typ and pr['status']!='Cancelado' for pr in processes.values())}
@@ -2806,7 +2935,6 @@ elif __name__ == "__main__":
         with st.expander('Consultar calendario mensual'):timeline()
     elif nav=='Expedientes':
         hero('Expedientes')
-        live_manual(nav)
         mode=st.session_state.get('exp_mode145','work' if processes else 'new')
         if mode=='new' and can_create:
             if processes and st.button('← Volver a expedientes',key='exp_back145'):
@@ -2843,6 +2971,17 @@ elif __name__ == "__main__":
                         if active:
                             current145(p)
                             lot_summary146(p)
+                            if st.session_state.get('rt_live_manual',False):
+                                guide_key=p['id']+'_'+str(p['revision'])
+                                excel=st.session_state.get('stage15_mode_'+guide_key)=='Excel por lote'
+                                has_payroll=bool(state.get('payrolls',{}))
+                                guide_steps=activity_guide150(i,excel,has_payroll) if can_do else []
+                                if i in (1,2,3) and personal_enabled() and can_manage_payroll148() and (not state.get('payrolls',{}).get(p['period']) or not can_do):
+                                    # Explain optional payroll loading before the dependent activity.
+                                    if i==2 and not has_payroll:guide_steps=payroll_guide150()
+                                    else:guide_steps=payroll_guide150()+guide_steps
+                                if guide_steps:tour150('activity:'+guide_key+('excel' if excel else ''),STEPS[i][1],guide_steps)
+                                else:tour150('readonly:'+guide_key,'Consultar avance',[step150('Selecciona el bono','Puedes consultar la actividad actual. Solo su perfil responsable o el administrador puede confirmarla.','exp_select')])
                             payroll_context148(p,i)
                             if can_do:
                                 if i in (0,1):lot_stage_ui15(p,i)
@@ -2856,7 +2995,7 @@ elif __name__ == "__main__":
                                         if st.checkbox('Ver distribución y cálculo',key='show_approval146_'+pid+'_'+str(p['revision'])):
                                             view_calc13(p,calculate13(state,p,p['calc13']['records']),'approval14_'+pid)
                                         with st.form('approve14_'+pid+'_'+str(p['revision'])):
-                                            why=st.text_area('Referencia de la decisión',max_chars=500,height=75,placeholder='Documento o sustento de la revisión' if i<8 else 'Referencia del pago ya efectuado')
+                                            why=st.text_area('Referencia de la decisión',max_chars=500,height=75,key='br150_approvalref_'+pid+'_'+str(p['revision']),placeholder='Documento o sustento de la revisión' if i<8 else 'Referencia del pago ya efectuado')
                                             check=st.checkbox('Confirmo que revisé y valido esta actividad.' if i<8 else 'Confirmo que el pago fue realizado fuera de BonoRepro.')
                                             if st.form_submit_button({5:'Validar y continuar',6:'Consolidar y continuar',7:'Aprobar incentivo',8:'Registrar pago'}[i],type='primary',use_container_width=True):
                                                 if check:perform(lambda:svc.approve14(pid,p['revision'],i,why),'Decisión registrada.')
@@ -2865,11 +3004,13 @@ elif __name__ == "__main__":
                                     except RuleError as ex:st.warning(str(ex))
                             else:st.info('La confirmación de esta actividad corresponde a '+ROLES[STEPS[i][2]]+'.')
                         else:
+                            tour150('finished:'+pid,'Expediente finalizado',[step150('Consultar el historial','El bono está cerrado. Abre Consultar para revisar su registro y trazabilidad.','exp_view146_')])
                             if p['status']=='Pagado registrado':st.success('Bono finalizado · Pago registrado.')
                             else:st.info('Expediente cerrado: '+p['status']+'.')
                             if p.get('closure'):st.caption('Motivo: '+p['closure']['evidence'])
                 elif view=='Consultar':
                     with st.container(key='detail146'):
+                        tour150('detail:'+pid,'Consultar expediente',[step150('Información registrada','Selecciona lotes, datos de personal, cálculo o historial disponibles en tu perfil. No modifica el bono.','detail_view147_')])
                         options=['Lotes','Historial']
                         if personal_enabled() and u['role'] in ('admin','gh','supervisor','asistente_cg','coordinador_cg','jefe_prod','gg') and (p.get('participants') or p.get('attendance')):options.insert(1,'Personal y asistencia')
                         if personal_enabled() and u['role'] in ('admin','gh','asistente_cg','coordinador_cg','jefe_prod','gg') and (p.get('calculation') or p.get('calc13') or i>4):options.insert(-1,'Cálculo')
@@ -2890,6 +3031,7 @@ elif __name__ == "__main__":
                                 st.dataframe([{'Revisión':e['revision'],'Evento':e['event_type'],'Usuario':e['actor'],'Perfil real':ROLES.get(e['role'],e['role']),'Fecha':e['timestamp'],'Detalle':json.loads(e['payload_json']).get('evidence',e['event_type'])} for e in state['events'] if e['entity_id']==pid],hide_index=True,use_container_width=True)
                 else:
                     with st.container(key='actions146'):
+                        tour150('actions:'+pid,'Acciones del expediente',[step150('Acción a realizar','Elige la acción permitida. Devolver una actividad invalida las revisiones posteriores. Retirar conserva la auditoría.','action146_'),('Sustentar y confirmar','Selecciona la actividad de destino si corresponde. Escribe un motivo obligatorio y confirma únicamente si estás seguro.','[data-testid="stForm"]:has('+key150('br150_actionref_')+')')])
                         choices=[]
                         if can_do:choices.append('Registrar observación')
                         if can_coord:
@@ -2903,7 +3045,7 @@ elif __name__ == "__main__":
                         descriptions={'Registrar observación':'Mantiene el bono en la actividad actual.','Devolver actividad anterior':'Anula las validaciones posteriores y vuelve a la actividad seleccionada.','Cancelar expediente':'Cierra el expediente sin continuar el pago.','No aplica pago':'Registra que este bono no corresponde.','Retirar expediente incorrecto':'Lo retira de la vista operativa, sin borrar la auditoría.'}
                         st.caption(descriptions[action])
                         with st.form('action_form146_'+pid+'_'+str(p['revision'])+'_'+action):
-                            why=st.text_area('Sustento obligatorio',max_chars=500,height=80)
+                            why=st.text_area('Sustento obligatorio',max_chars=500,height=80,key='br150_actionref_'+pid+'_'+str(p['revision'])+'_'+action)
                             accept=st.checkbox('Confirmo esta acción.') if action!='Registrar observación' else True
                             if st.form_submit_button('Confirmar acción',type='primary',use_container_width=True):
                                 if not accept:st.warning('Confirma la acción.')
@@ -2936,8 +3078,7 @@ elif __name__ == "__main__":
         tools=['Manual','Calendario','Catálogo de lotes']+(['Correos','Administración'] if u['role']=='admin' else [])
         panel=choose_view147('tools_view146',tools,default='Manual',style='tools')
         if panel=='Manual':
-            live_manual('Expedientes',force=True)
-            live_manual('Más herramientas',force=True)
+            manual_library150()
         elif panel=='Calendario':
             timeline();st.caption('Las actividades pueden realizarse antes de la fecha prevista; se conserva el orden.')
         elif panel=='Catálogo de lotes':
