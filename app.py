@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='1.9.2'
+VERSION144='1.9.3'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -2147,6 +2147,13 @@ def message14(cfg,n,recipients):
           "<p style='font-size:13px;line-height:1.6;color:#263B52;margin:22px 0 0'>Saludos cordiales,<br><b>Gerencia de Planeamiento Estratégico</b></p>"
           "</td></tr><tr><td align='center' bgcolor='#E8F0F7' style='background-color:#E8F0F7;padding:16px;color:#5B728A;font-size:11px'>Notificación automatizada | BonoRepro · Grupo Don Pollo</td></tr></table></td></tr></table></body></html>")
     body=(('PRUEBA · '+('Datos ficticios. ' if is_sample else '')+'No constituye una notificación oficial.\n\n') if is_test else '')+intro+'\n\n'+f'Avance: {progress} ({pct})\nEstado: {status}\nSiguiente actividad: {next_name}\nResponsable: {responsible}\nFecha prevista: {planned}\n\n'+'\n'.join(f'{k}: {v}' for k,v in fields)+(f'\n\n{url}' if url else '')+'\n\nGerencia de Planeamiento Estratégico | Grupo Don Pollo'
+    if n.get('executive193'):
+        x=n['executive193'];money=lambda v:f'S/ {v:,.2f}'
+        subject=prefix+(n.get('custom_subject') or f"Solicitud de aprobación de bono | {n['farm']} | {period}")
+        warning='<p style="color:#A65A16"><b>PRUEBA — No constituye solicitud oficial.</b></p>' if is_test else ''
+        gr=''.join(f'<tr><td style="padding:8px;border-bottom:1px solid #ddd">{h(k)}</td><td align="right" style="padding:8px;border-bottom:1px solid #ddd">{money(v)}</td></tr>' for k,v in sorted(x['groups'].items()))
+        rich=f'<html><body style="font-family:Arial;color:#263B52"><table width="100%" cellpadding="18" cellspacing="0"><tr><td bgcolor="#094780" style="color:white"><small>GRUPO DON POLLO | GERENCIA DE PLANEAMIENTO ESTRATÉGICO</small><h2>Solicitud de aprobación de bono</h2>{h(n["farm"])} · {h(n["type"])} · {h(period)}</td></tr><tr><td>{warning}<p>Estimada Gerencia General:</p><p>El bono cuenta con validación de Producción y conformidad de Control de Gestión. Se solicita su aprobación.</p><table width="100%" cellpadding="14" bgcolor="#F1F5F9"><tr><td>IMPORTE NETO PROPUESTO<h1 style="color:#094780">{money(x["net"])}</h1>{x["count"]} beneficiarios con pago · {x["lots"]} lotes</td></tr></table><h3>Distribución por cargo</h3><table width="100%" cellspacing="0">{gr}</table><p>Conformidad registrada por: {h(n.get("actor"))}</p><p>Se adjunta el resumen ejecutivo y detalle de pago. Pendiente de aprobación gerencial.</p><p>{h(n.get("custom_note") or "") if n.get("custom_note") else ""}</p>{link}<p>Saludos cordiales,<br><b>Gerencia de Planeamiento Estratégico</b></p></td></tr></table></body></html>'
+        body=('PRUEBA — No constituye solicitud oficial.\n' if is_test else '')+f'Solicitud de aprobación de bono | {n["farm"]} | {period}\nImporte neto propuesto: {money(x["net"])}\nBeneficiarios con pago: {x["count"]}\nLotes: {x["lots"]}\nValidación de Producción y conformidad de Control de Gestión registradas.\n'+ '\n'.join(f'{k}: {money(v)}' for k,v in sorted(x['groups'].items()))+'\nSe adjunta resumen ejecutivo. Pendiente de aprobación gerencial.\n'+(n.get('custom_note') or '')+'\n'+url
     msg=EmailMessage();msg['Subject']=subject;msg['From']=sender;msg['To']=', '.join(recipients);msg['Message-ID']=f'<bonorepro-{n["id"]}@{sender.split("@")[1]}>';msg.set_content(body,cte='quoted-printable');msg.add_alternative(rich,subtype='html',cte='quoted-printable')
     cc=edited_cc(';'.join(n.get('cc',[])),recipients)
     if cc:msg['Cc']=', '.join(cc)
@@ -2200,14 +2207,55 @@ def calculation_attachment191(state,n,user):
     if len(blob)>2_000_000:raise RuleError('El Excel supera el límite de 2 MB.')
     return [(friendly_filename(pr,'Calculo_Bono'),blob)]
 
+def executive_notice193(n):
+    return n.get('activity') in ('Dar conformidad al bono','Consolidar herramientas') and n.get('action') in ('Actividad completada','Actividad validada')
+
+def executive_package193(state,n,user):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    from io import BytesIO
+    pr=state['processes'].get(n['pid'])
+    if not pr or not can_act(user,pr['farm'],'coordinador_cg'):raise RuleError('Sin permiso para emitir la solicitud gerencial.')
+    if len(pr['done'])!=6 or (pr.get('pending_close') or {}).get('notice')!=n['id']:raise RuleError('La conformidad no corresponde a la etapa vigente.')
+    identity,net=approval_ready14(state,pr,6)
+    if pr.get('approvals14',{}).get('6',{}).get('digest')!=identity:raise RuleError('Falta conformidad vigente.')
+    calc=calculate13(state,pr,pr['calc13']['records'])
+    groups={}; people={}; codes=[r['code'] for r in calc['lots']]
+    for r in calc['workers']:
+        a=people.setdefault(r['dni'],{'name':r['name'],'roles':set(),'lots':{}});a['roles'].add(r['role']);a['lots'][r['code']]=a['lots'].get(r['code'],0)+r['net']
+    for r in calc['totals']:
+        a=people[r['dni']];a['net']=r['net'];role=' / '.join(sorted(a['roles']));groups[role]=groups.get(role,0)+r['net']
+    count=sum(a['net']>0 for a in people.values())
+    w=Workbook();sh=w.active;sh.title='01 Resumen ejecutivo';sh.append(['Concepto','Resultado']);
+    for row in [('Granja',pr['farm']),('Periodo',pr['period']),('Tipo',pr['type']),('Importe propuesto S/',net),('Beneficiarios con pago',count),('Lotes',len(codes)),('Estado','Conforme - pendiente de aprobación gerencial'),('Distribución por cargo','Importe S/')]:sh.append(row)
+    for role,value in sorted(groups.items()):sh.append([role,cents13(value)])
+    sh=w.create_sheet('02 Resultados por lote');sh.append(['Lote','Genética','Bono base S/','Importe distribuido S/'])
+    for r in calc['lots']:sh.append([r['code'],r['genetic'],r['base'],cents13(sum(x['net'] for x in calc['workers'] if x['code']==r['code']))])
+    sh=w.create_sheet('03 Detalle de pago');sh.append(['DNI','Nombre','Cargo bono',*[str(c) for c in codes],'TOTAL S/'])
+    for dni,a in sorted(people.items()):sh.append([str(dni),a['name'],' / '.join(sorted(a['roles'])),*[a['lots'].get(c,0) for c in codes],a['net']])
+    for sh in w:
+        sh.freeze_panes='D2' if sh.title.startswith('03') else 'A2';sh.auto_filter.ref=sh.dimensions
+        for c in sh[1]:c.fill=PatternFill('solid',fgColor='094780');c.font=Font(bold=True,color='FFFFFF')
+        for j in range(1,sh.max_column+1):sh.column_dimensions[get_column_letter(j)].width=42 if j in (1,2,3) else 19
+        for row in sh.iter_rows(min_row=2):
+            for c in row:
+                if isinstance(c.value,str):c.data_type='s'
+                elif isinstance(c.value,(float,int)):c.number_format='#,##0.00' if isinstance(c.value,float) else '0'
+    out=BytesIO();w.save(out);blob=out.getvalue()
+    if len(blob)>2_000_000:raise RuleError('El Excel supera 2 MB.')
+    return [(friendly_filename(pr,'Resumen_Ejecutivo_Bono'),blob)],{'net':net,'count':count,'lots':len(codes),'groups':groups}
+
 def dispatch14(svc,cfg,nid,admin_only=False,transport=send14,notice=None):
     if cfg.get('enabled') is not True:raise RuleError('Correo desactivado en Secrets.')
     n=notice if notice is not None else svc.state()['notices14'].get(nid)
     if not n or n['id']!=nid or n['state']!='Pendiente':raise RuleError('Aviso no pendiente.')
-    if calculation_notice191(n):
+    if executive_notice193(n) or calculation_notice191(n):
         current=svc.state(); actual=current['notices14'].get(nid)
         if not actual or actual['revision']!=n['revision'] or actual['state']!='Pendiente':raise RuleError('Aviso desactualizado.')
-        n={**n,'attachments':calculation_attachment191(current,actual,svc.user),'edited147':True}
+        if executive_notice193(actual):
+            attachments,summary=executive_package193(current,actual,svc.user);n={**n,'attachments':attachments,'executive193':summary,'edited147':True}
+        else:n={**n,'attachments':calculation_attachment191(current,actual,svc.user),'edited147':True}
         recipients_check=route14(cfg,n)+n.get('cc',[])
         if any(not email14_valid(a) or not a.lower().endswith('@donpollo.pe') for a in recipients_check):raise RuleError('El Excel contiene datos personales: solo destinatarios corporativos.')
     recipients=route14(cfg,n);message14(cfg,n,recipients)
@@ -3505,11 +3553,19 @@ elif __name__ == "__main__":
             raw=st.text_area('Para (correos corporativos)',value='; '.join(d['recipients']),key='mail_to_'+nid)
             raw_cc=st.text_area('CC (con copia)',key='mail_cc_'+nid,placeholder='correo@donpollo.pe; otro@donpollo.pe')
             if mode=='prueba':st.caption('Prueba: asunto [PRUEBA]. En Cálculo del bono se adjunta el Excel real; verifica los destinatarios corporativos.')
-            subject=st.text_input('Asunto',value=f"BonoRepro | {'Rectificación · ' if n.get('action')=='Rectificación registrada' else ''}{n['activity']} | {n['farm']} | {mail_period146(n['period'])}",max_chars=180,key='mail_sub_'+nid)
+            subject=st.text_input('Asunto',value=(f"Solicitud de aprobación de bono | {n['farm']} | {mail_period146(n['period'])}" if executive_notice193(n) else f"BonoRepro | {'Rectificación · ' if n.get('action')=='Rectificación registrada' else ''}{n['activity']} | {n['farm']} | {mail_period146(n['period'])}"),max_chars=180,key='mail_sub_'+nid)
             note=st.text_area('Mensaje adicional',max_chars=1000,key='mail_note_'+nid)
             attachments=[]
             step=next((j for j,v in enumerate(STEPS) if v[1]==n['activity']),-1)
-            if calculation_notice191(n):
+            summary=None
+            if executive_notice193(n):
+                try:
+                    if not personal_enabled():raise RuleError('Habilita el tratamiento de datos personales.')
+                    attachments,summary=executive_package193(state,n,u)
+                    st.download_button('Descargar resumen ejecutivo adjunto',attachments[0][1],attachments[0][0],key='mail_download_'+nid)
+                except RuleError as ex:st.warning(str(ex));return
+                except Exception:st.error('No se pudo generar el resumen ejecutivo.');return
+            elif calculation_notice191(n):
                 try:
                     if not personal_enabled():raise RuleError('Habilita el tratamiento de datos personales.')
                     attachments=calculation_attachment191(state,n,u)
@@ -3531,7 +3587,7 @@ elif __name__ == "__main__":
                 cc=edited_cc(raw_cc,recipients)
                 if not subject.strip() or '\n' in subject or '\r' in subject:raise RuleError('Asunto inválido.')
                 if sum(len(b) for _,b in attachments)>2_000_000:raise RuleError('Adjuntos superiores a 2 MB.')
-                draft={**n,'delivery146':{**d,'recipients':recipients},'edited147':True,'cc':cc,'custom_subject':subject.strip(),'custom_note':note,'attachments':attachments}
+                draft={**n,'delivery146':{**d,'recipients':recipients},'edited147':True,'cc':cc,'custom_subject':subject.strip(),'custom_note':note,'attachments':attachments,'executive193':summary}
                 if st.checkbox('Vista previa del correo',key='mail_preview_'+nid):
                     import streamlit.components.v1 as components
                     _,markup=message14({**cfg,'sender':cfg.get('sender') or TEST_EMAIL146},draft,recipients);components.html(markup,height=750,scrolling=True)
