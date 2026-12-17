@@ -1,4 +1,4 @@
-"""BonoRepro V1.4.4 | gestión por lote, aprobaciones y avisos corporativos.
+"""BonoRepro V1.4.5 | gestión por lote, aprobaciones y avisos corporativos.
 El diario es la única fuente de verdad. No se modifica ni borra el historial.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='1.4.4'
+VERSION144='1.4.5'
 
 def diagnostic144(exc):
     import traceback
@@ -85,8 +85,12 @@ def load_users(config):
 
 def fingerprint(u): return hashlib.sha256(json.dumps(u,sort_keys=True).encode()).hexdigest()
 def scope(u,farm): return u['farm'] in ('Todas',farm)
+def can_act(u,farm,*roles):
+    # Administración tiene acceso operativo transversal, sin cambiar su identidad.
+    return scope(u,farm) and (u['role']=='admin' or u['role'] in roles)
+
 def allow(u,farm,*roles):
-    if not scope(u,farm) or u['role'] not in roles: raise RuleError('No tienes permiso para esta actividad o granja.')
+    if not can_act(u,farm,*roles): raise RuleError('No tienes permiso para esta actividad o granja.')
 
 def event(kind,entity,rev,u,farm,payload,eid=None):
     return dict(zip(HEADER,[eid or uuid.uuid4().hex,entity,kind,rev,u['login'],u['role'],farm,stamp(),json.dumps(payload,ensure_ascii=False,separators=(',',':'),sort_keys=True)]))
@@ -139,17 +143,17 @@ def apply(s,e):
     if not pr or pr['farm']!=farm or rev!=pr['revision']+1 or pr['status'] in ('Pagado registrado','Cancelado','No aplica'): raise RuleError('Expediente cerrado o versión desactualizada.')
     i=len(pr['done']); evidence=clean(p.get('evidence'),'Referencia / sustento',500)
     if kind in ('COMPLETE','OBSERVE'):
-        if i>=len(STEPS) or p['step']!=i or role!=STEPS[i][2]: raise RuleError('Actividad fuera de secuencia o responsable incorrecto.')
+        if i>=len(STEPS) or p['step']!=i or role not in ('admin',STEPS[i][2]): raise RuleError('Actividad fuera de secuencia o responsable incorrecto.')
         if kind=='COMPLETE':
             pr['done'].append({'step':i,'actor':e['actor'],'role':role,'at':e['timestamp'],'evidence':evidence}); pr['observation']=None
             if len(pr['done'])==len(STEPS): pr['status']='Pagado registrado'
-        else: pr['observation']={'step':i,'actor':e['actor'],'at':e['timestamp'],'evidence':evidence}
+        else: pr['observation']={'step':i,'actor':e['actor'],'role':role,'at':e['timestamp'],'evidence':evidence}
     elif kind=='REOPEN':
-        if role!='coordinador_cg' or not isinstance(p['step'],int) or not 0<=p['step']<i: raise RuleError('Solo Coordinación puede devolver una actividad ya realizada.')
-        pr['done']=pr['done'][:p['step']]; pr['observation']={'step':p['step'],'actor':e['actor'],'at':e['timestamp'],'evidence':evidence}
+        if role not in ('admin','coordinador_cg') or not isinstance(p['step'],int) or not 0<=p['step']<i: raise RuleError('Solo Coordinación o Administración puede devolver una actividad ya realizada.')
+        pr['done']=pr['done'][:p['step']]; pr['observation']={'step':p['step'],'actor':e['actor'],'role':role,'at':e['timestamp'],'evidence':evidence}
     elif kind in ('CANCEL','NOT_APPLICABLE'):
-        if role!='coordinador_cg' or i>=8: raise RuleError('Solo Coordinación puede cerrar sin pago antes de la aprobación registrada.')
-        pr['status']='Cancelado' if kind=='CANCEL' else 'No aplica'; pr['closure']={'actor':e['actor'],'at':e['timestamp'],'evidence':evidence}
+        if role not in ('admin','coordinador_cg') or i>=8: raise RuleError('Solo Coordinación o Administración puede cerrar sin pago antes de la aprobación registrada.')
+        pr['status']='Cancelado' if kind=='CANCEL' else 'No aplica'; pr['closure']={'actor':e['actor'],'role':role,'at':e['timestamp'],'evidence':evidence}
     else: raise RuleError('Evento desconocido.')
     pr['revision']=rev
 
@@ -594,7 +598,7 @@ class Service(_ServiceV10):
         def build(s):
             pr=checked_process(s,pid,expected,2,self.user);version=master_latest(s,period)
             if version['revision']!=master_revision:raise RuleError('La planilla cambió; descarga un formato actualizado.')
-            data={'period':period,'master_revision':master_revision,'rows':validate_participants(s,pr,rows,period)}
+            data={'period':period,'master_revision':master_revision,'rows':validate_participants145(s,pr,rows,period)}
             return checked_event('COMPLETE',pid,expected+1,self.user,pr['farm'],{'step':2,'evidence':'Participantes registrados y validados en ReproTrack V1.2.','data':data})
         return self.store.commit(build)
     def submit_attendance(self,pid,expected,start,end,rows):
@@ -620,6 +624,7 @@ def checked_event(*args):
 def checked_process(s,pid,expected,step,user):
     pr=s['processes'].get(pid)
     if not pr or pr['revision']!=expected or pr['status']!='En gestión' or len(pr['done'])!=step:raise RuleError('Expediente cambió o actividad no habilitada.')
+    if type(step) is not int or not 0<=step<len(STEPS):raise RuleError('Actividad inválida.')
     allow(user,pr['farm'],STEPS[step][2]);return pr
 
 P_HEADERS=['DNI','NOMBRE','CARGO PLANILLA','CARGO BONO','LOTE','GALPON','PARTICIPACION %']
@@ -711,7 +716,7 @@ def operational_report(processes,lots,today=None):
     w=Workbook(); summary=w.active;summary.title='Resumen'; detail=w.create_sheet('Expedientes'); steps=w.create_sheet('Actividades')
     summary.append(['Granja','Expedientes','En gestión','Vencidos','Pagos registrados','Actividades realizadas','Avance promedio %'])
     detail.append(['Expediente','Periodo','Granja','Tipo de bono','Lotes','Estado','Actividades realizadas','Avance %','Siguiente actividad','Responsable','Fecha prevista'])
-    steps.append(['Expediente','Granja','Periodo','Actividad','Responsable','Fecha prevista','Estado','Fecha realizada'])
+    steps.append(['Expediente','Granja','Periodo','Actividad','Responsable previsto','Fecha prevista','Estado','Fecha realizada','Usuario que registró','Perfil real'])
     for farm in FARMS:
         local=[p for p in processes if p['farm']==farm]
         if not local:continue
@@ -722,7 +727,7 @@ def operational_report(processes,lots,today=None):
         detail.append([p['id'],p['period'],p['farm'],p['type'],', '.join(lots[k]['code'] for k in p['lots']),display_status(p,today),n,round(n/9*100,2),STEPS[n][1] if active else '',ROLES[STEPS[n][2]] if active else '',due(p['period'],n).isoformat() if active else ''])
         for i,(_,name,role,_) in enumerate(STEPS):
             status='Realizado' if i<n else 'Cerrado' if not active else 'Pendiente' if i>n else 'Observado' if p['observation'] else 'Vencido' if today>due(p['period'],i) else 'Por realizar'
-            steps.append([p['id'],p['farm'],p['period'],name,ROLES[role],due(p['period'],i).isoformat(),status,p['done'][i]['at'] if i<n else ''])
+            steps.append([p['id'],p['farm'],p['period'],name,ROLES[role],due(p['period'],i).isoformat(),status,p['done'][i]['at'] if i<n else '',p['done'][i]['actor'] if i<n else '',ROLES.get(p['done'][i].get('role'),'') if i<n else ''])
     for sh in w:
         sh.freeze_panes='A2';sh.auto_filter.ref=sh.dimensions
         for row in sh:
@@ -1226,11 +1231,11 @@ def apply(s,e):
             if kind=='PROCESS_ARCHIVE14' and n['pid']==key and n['state']=='Pendiente':n['state']='Cancelado';n['revision']+=1
     elif kind=='APPROVAL14':
         pr=s['processes'].get(key);step=p['step']
-        if not pr or pr['farm']!=farm or rev!=pr['revision']+1 or role!=STEPS[step][2]:raise RuleError('Aprobación fuera de ámbito o revisión.')
+        if not pr or pr['farm']!=farm or rev!=pr['revision']+1 or type(step) is not int or step not in (5,6,7,8) or role not in ('admin',STEPS[step][2]):raise RuleError('Aprobación fuera de ámbito o revisión.')
         digest,net=approval_ready14(s,pr,step)
         if digest!=p['digest'] or net!=p['net']:raise RuleError('La propuesta cambió.')
         _apply14_prev(s,{**e,'event_type':'COMPLETE','payload_json':json.dumps({'step':step,'evidence':p['evidence']},ensure_ascii=False)})
-        pr.setdefault('approvals14',{})[str(step)]={'actor':e['actor'],'at':e['timestamp'],'revision':rev,'digest':digest,'net':net,'evidence':p['evidence']}
+        pr.setdefault('approvals14',{})[str(step)]={'actor':e['actor'],'at':e['timestamp'],'revision':rev,'digest':digest,'net':net,'evidence':p['evidence'],'role':role,'responsible_role':STEPS[step][2]}
     elif kind in ('MAIL_CLAIM14','MAIL_RESULT14','MAIL_RETRY14'):
         n=s['notices14'].get(key)
         if not n or n['farm']!=farm or rev!=n['revision']+1 or not e['actor'] or role not in ROLES:raise RuleError('Notificación desactualizada.')
@@ -1295,15 +1300,8 @@ class Service(_Service14_prev):
             return event('APPROVAL14',pid,expected+1,self.user,pr['farm'],{'step':step,'evidence':clean(why,'Constancia / sustento',500),'digest':identity,'net':net})
         return self.store.commit(build)
     def change(self,pid,expected,kind,evidence,step=None):
-        if kind=='COMPLETE':
-            def build(s):
-                pr=s['processes'].get(pid)
-                if not pr or pr['revision']!=expected:raise RuleError('Expediente desactualizado.')
-                i=len(pr['done'])
-                if i>=2:raise RuleError('Utiliza la actividad estructurada o la aprobación digital correspondiente.')
-                checked_process(s,pid,expected,i,self.user)
-                return event(kind,pid,expected+1,self.user,pr['farm'],{'step':i,'evidence':clean(evidence,'Sustento',500)})
-            return self.store.commit(build)
+        if kind=='COMPLETE':raise RuleError('Confirma la actividad mediante su formulario específico.')
+        if kind not in ('OBSERVE','REOPEN','CANCEL','NOT_APPLICABLE'):raise RuleError('Acción inválida.')
         return super().change(pid,expected,kind,evidence,step)
     def submit_external_tool(self,*args,**kwargs):raise RuleError('Para nuevas aprobaciones se requiere el cálculo conciliado dentro de BonoRepro.')
     def mail_event14(self,nid,expected,kind,payload,admin_only=False):
@@ -1526,6 +1524,45 @@ class Service(_Service15_prev):
             return event('COMPLETE',pid,expected+1,self.user,pr['farm'],{'step':step,'evidence':note,'lot_refs15':valid})
         return self.store.commit(build)
 
+# ---------- V1.4.5: ruta cronológica + acceso integral de Administración ----------
+SHORT_STEPS145=('Cierre de lotes','Habilitar lotes','Participantes','Asistencia','Cálculo','Validación Producción','Consolidación','Aprobación','Pago')
+PHASES145=(('Preparación',0,3),('Cálculo y validación',3,6),('Aprobación y pago',6,9))
+
+class MemoryStore145:
+    """Diario temporal por sesión autenticada. Nunca usa Sheets ni archivos."""
+    def __init__(self,entries,lock):self.entries=entries;self.lock=lock
+    def events(self):
+        from copy import deepcopy
+        with self.lock:return deepcopy(self.entries)
+    def commit(self,builder):
+        from copy import deepcopy
+        with self.lock:
+            state=replay(self.events());e=builder(state);apply(state,e)
+            self.entries.append(deepcopy(e));return e
+
+def activity_status145(pr,i,today=None):
+    done=len(pr['done'])
+    if i<done:return 'done','Completado'
+    if pr['status']!='En gestión':return 'closed','Sin realizar'
+    if i>done:return 'locked','Pendiente de las anteriores'
+    if pr.get('observation'):return 'observe','Observado'
+    if (today or date_today())>due(pr['period'],i):return 'late','Vencido'
+    return 'active','En curso'
+
+def validate_participants145(s,pr,rows,period):
+    out=validate_participants(s,pr,rows,period)
+    missing=set(pr['lots'])-{r['lot'] for r in out}
+    if missing:raise RuleError('Faltan participantes para los lotes: '+', '.join(s['lots'][k]['code'] for k in pr['lots'] if k in missing)+'.')
+    # No permitir asignaciones que luego no puedan calcularse.
+    family=factor_table(pr['type'])
+    for r in out:
+        if any(r['role'] not in BONUS_FACTORS[family][gen] for gen in ('ROSS','COBB')):
+            raise RuleError('Cargo sin factor económico definido: '+r['role']+'.')
+    return out
+
+def done_actor145(d):
+    return str(d['actor'])+' · '+ROLES.get(d.get('role'),d.get('role',''))
+
 if __name__ == "__main__" and sys.argv[1:] == ["--crear-usuario"]:
     crear_usuario_cli()
 elif __name__ == "__main__":
@@ -1656,6 +1693,16 @@ elif __name__ == "__main__":
     [data-testid="stMain"] button:disabled{opacity:.55!important;cursor:not-allowed!important}
     [data-testid="stMain"] [role="radio"][aria-checked="true"]{color:var(--blue)!important}
     @media(max-width:700px){.current15{padding:12px 14px}.current15 h3{font-size:1rem!important}}
+    /* V1.4.5: resumen cronológico compacto y actividad única */
+    .journey{background:white;border:1px solid var(--line);border-radius:12px;padding:15px 18px;box-shadow:0 3px 10px #17354e08}
+    .journey-top{display:flex;justify-content:space-between;align-items:center;gap:10px}.journey-top strong{display:block;color:var(--blue);font-size:1rem}.journey-top small{display:block;color:var(--muted);font-size:.76rem}.journey-top>b{color:var(--blue);font-size:1.65rem;font-variant-numeric:tabular-nums}
+    .journey-track{height:7px;background:#e5edf4;border-radius:99px;overflow:hidden;margin:10px 0 14px}.journey-track span{display:block;height:100%;background:#16845d;border-radius:99px;transition:width .2s}
+    .journey-phases{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}.journey-phase{min-width:0;border-radius:9px;padding:11px 12px;background:#f4f7fa;border:1px solid #e4ebf1;color:#496278}
+    .journey-phase.focus{border-color:#ed701b;background:#fff7ee;color:#094780}.journey-phase.complete{border-color:#b5e0cb;background:#eef9f3;color:#11774b}
+    .journey-phase>div:first-child{display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap}.journey-phase strong{font-size:.81rem}.journey-phase small{font-size:.72rem;font-variant-numeric:tabular-nums}
+    .journey-dots{display:flex;align-items:center;gap:7px;margin-top:9px}.journey-dot{display:grid;place-items:center;width:27px;height:27px;border-radius:50%;background:#e1e8ef;color:#60748a;font-weight:700;font-size:.74rem;flex:none}.journey-dot.checked{background:#16845d;color:white}.journey-dot.now{background:#094780;color:white;outline:2px solid #ed701b;outline-offset:2px}
+    .step145{border:1px solid #cddde9;border-top:4px solid var(--blue);border-radius:10px;background:#f7fbff;padding:15px 17px;margin-bottom:3px}.step145-meta{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;color:var(--blue);font-size:.75rem;font-weight:750;letter-spacing:.03em}.step145-state{border-radius:6px;background:#dfeaf5;padding:4px 8px;letter-spacing:0}.step145-state.late{color:#a32634;background:#fde9eb}.step145-state.observe{color:#875600;background:#fff1d3}.step145 h2{margin:9px 0 3px!important;padding:0!important;color:var(--blue)!important;font-size:clamp(1.15rem,2.3vw,1.65rem)!important;line-height:1.25}.step145 p{font-size:.85rem;margin:5px 0;color:var(--muted)}.step145 .step145-role{font-weight:700;color:#324d65}.step145-neighbors{display:flex;gap:7px 18px;flex-wrap:wrap;border-top:1px solid #dce8f1;padding-top:9px;margin-top:10px;font-size:.75rem;color:var(--muted)}
+    @media(max-width:700px){.journey{padding:12px}.journey-phases{grid-template-columns:1fr;gap:6px}.journey-phase{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px}.journey-phase>div:first-child{flex:1}.journey-dots{margin:0;gap:5px}.journey-dot{width:24px;height:24px}.step145{padding:12px}.step145-neighbors{display:grid;gap:5px}}
     </style>''',unsafe_allow_html=True)
 
     def esc(v): return html.escape(str(v))
@@ -1669,7 +1716,7 @@ elif __name__ == "__main__":
             'Centro de gestión':('Manual en vivo · Centro de gestión','Ubica rápidamente los expedientes que requieren atención.',['Revisa las tarjetas superiores para identificar pendientes, observados o por vencer.','Usa la bandeja de expedientes para entrar directamente al proceso que te corresponde.','Si eres administrador o control de gestión, utiliza esta vista como punto de control diario.'],'Consejo: comienza siempre por los expedientes observados o próximos al vencimiento.'),
             'Flujo de bonos':('Manual en vivo · Flujo de bonos','Entiende en qué etapa va cada expediente.',['Filtra por periodo, granja o tipo de bono para centrarte en lo que necesitas.','Abre un expediente y revisa la línea de tiempo para saber qué actividad sigue.','Cada bloque representa una fase del proceso: preparar, validar y aprobar/pagar.'],'Consejo: si una etapa fue observada, revísala antes de continuar.'),
             'Granjas y lotes':('Manual en vivo · Granjas y lotes','Gestiona el catálogo operativo con enfoque en lotes.',['Selecciona la granja y registra únicamente los lotes que participarán en el bono.','Si el lote fue registrado por error, un administrador puede retirarlo dejando trazabilidad.','Desde aquí puedes iniciar el expediente cuando ya tengas los lotes definidos.'],'Consejo: usa los lotes como unidad principal; los galpones son solo referencia histórica.'),
-            'Expedientes':('Manual en vivo · Expedientes','Crea y gestiona cada bono paso a paso.',['Crea el expediente eligiendo granja, tipo de bono y lotes involucrados.','Descarga y completa las plantillas de participantes, asistencia y cálculo según la etapa.','Registra la actividad únicamente cuando la información esté verificada.'],'Consejo: si te equivocas, no avances la etapa; observa o solicita devolución.'),
+            'Expedientes':('Manual en vivo · Expedientes','Continúa siempre desde la actividad habilitada. Las demás esperan su turno.',['Crea el expediente eligiendo granja, tipo de bono y lotes involucrados.','Descarga y completa las plantillas de participantes, asistencia y cálculo según la etapa.','Confirma la actividad actual; el sistema habilita automáticamente la siguiente.'],'Consejo: si te equivocas, no avances la etapa; observa o solicita devolución.'),
             'Maestro de personal':('Manual en vivo · Maestro de personal','Carga la planilla base que servirá para validar participantes y asistencia.',['Importa el archivo habitual de Gestión Humana.','Revisa alertas por DNI, duplicados o estructura inválida antes de guardar.','Trabaja siempre con la versión más reciente del periodo correspondiente.'],'Consejo: no prepares una base especial para bonos; usa la planilla habitual y deja que BonoRepro la valide.'),
             'Histórico y auditoría':('Manual en vivo · Histórico y auditoría','Consulta trazabilidad y exporta seguimiento.',['Usa los filtros para revisar expedientes por periodo o granja.','Descarga el reporte operativo si necesitas seguimiento gerencial.','Revisa el histórico de actividades para entender quién hizo cada cambio.'],'Consejo: esta sección es la mejor evidencia cuando necesitas sustentar una observación o retraso.'),
             'Más herramientas':('Manual en vivo · Más herramientas','Accede al calendario, administración, notificaciones y tutoriales.',['Consulta el calendario para recordar el orden del proceso.','Si eres administrador, revisa notificaciones y registros retirados.','Usa la pestaña Manual en vivo para capacitar a nuevos usuarios.'],'Consejo: activa o desactiva este manual desde el menú lateral cuando ya domines la aplicación.')
@@ -1678,7 +1725,8 @@ elif __name__ == "__main__":
         items=''.join(f'<li>{esc(s)}</li>' for s in steps)
         st.markdown(f'<div class="guide"><h4>{esc(title)}</h4><p>{esc(desc)}</p><ol>{items}</ol><div class="tip">{esc(tip)}</div></div>',unsafe_allow_html=True)
 
-    DEMO=os.getenv('REPROTRACK_DEMO','').strip()=='1'
+    LOCAL_DEMO=os.getenv('REPROTRACK_DEMO','').strip()=='1'
+    DEMO=LOCAL_DEMO
     def demo_store():
         path=Path(os.getenv('REPROTRACK_DEMO_DB',str(Path(__file__).parent/'reprotrack_demo.sqlite3'))); path.parent.mkdir(parents=True,exist_ok=True); return SQLiteStore(path)
     @st.cache_resource(show_spinner=False)
@@ -1736,12 +1784,26 @@ elif __name__ == "__main__":
         st.stop()
 
     u=gate()
+    PRACTICE=not LOCAL_DEMO and u['role']=='admin' and st.session_state.get('practice145',False) is True
+    DEMO=LOCAL_DEMO or PRACTICE
+
+    def switch_practice145(enabled):
+        # Los formularios, archivos cargados y selecciones de un entorno nunca pasan al otro.
+        auth=st.session_state.get('rt_identity')
+        clear_session()
+        if auth:st.session_state.rt_identity=auth
+        if enabled:st.session_state.practice145=True
+
     try:
-        store=demo_store() if DEMO else google_store()
+        if PRACTICE:
+            if 'practice_events145' not in st.session_state:st.session_state.practice_events145=[]
+            store=MemoryStore145(st.session_state.practice_events145,shared_lock())
+        else:store=demo_store() if LOCAL_DEMO else google_store()
         if not DEMO and not store.initialized():
             hero('Primera instalación','Crea únicamente las hojas RT1_Granjas y RT1_Registro.')
             st.info('No se cambiarán las hojas de IncubaTrack. Utiliza primero un libro de prueba privado.')
             if u['role']=='admin':
+                st.button('Entrar a modo práctica',key='practice_install145',on_click=switch_practice145,args=(True,))
                 confirm=st.checkbox('Confirmo que este es el libro autorizado y que sus permisos son adecuados.')
                 if st.button('Inicializar BonoRepro',disabled=not confirm,type='primary'):
                     store.initialize();st.rerun()
@@ -1753,7 +1815,8 @@ elif __name__ == "__main__":
         hero('No se pudo abrir la base','La aplicación no continuará con datos parciales ni guardará datos en otro destino.')
         st.error(str(ex) if isinstance(ex,(RuleError,StorageError)) else 'Revisa Secrets, conectividad y permisos del libro. No se mostraron detalles sensibles.')
         if st.button('Reintentar'):st.rerun()
-        if not DEMO and st.button('Cerrar sesión'):clear_session();st.rerun()
+        if u['role']=='admin' and not LOCAL_DEMO and not PRACTICE:st.button('Entrar a modo práctica',key='practice_on_error145',on_click=switch_practice145,args=(True,))
+        if not LOCAL_DEMO and st.button('Cerrar sesión'):clear_session();st.rerun()
         st.stop()
 
     lots={k:v for k,v in state['lots'].items() if scope(u,v['farm'])}; processes={k:v for k,v in state['processes'].items() if scope(u,v['farm'])}
@@ -1772,9 +1835,18 @@ elif __name__ == "__main__":
         st.checkbox('Mostrar manual en vivo',key='rt_live_manual',help='Activa guías breves y didácticas dentro de cada módulo.')
         st.markdown('**'+esc(u['name'])+'**')
         st.caption(ROLES[u['role']]+' · '+u['farm'])
-        if not DEMO and st.button('Cerrar sesión',use_container_width=True):clear_session();st.rerun()
+        if u['role']=='admin':
+            st.caption('Acceso a todas las actividades')
+            if not LOCAL_DEMO:
+                if PRACTICE:
+                    st.warning('Práctica temporal · sin cambios reales')
+                    st.button('Salir de práctica',key='leave_practice145',on_click=switch_practice145,args=(False,),use_container_width=True,help='Descarta todos los registros temporales.')
+                else:
+                    st.button('Entrar a modo práctica',key='enter_practice145',on_click=switch_practice145,args=(True,),use_container_width=True,help='Empieza con un registro temporal vacío, sin modificar Google Sheets ni enviar correos.')
+        if not LOCAL_DEMO and st.button('Cerrar sesión',use_container_width=True):clear_session();st.rerun()
 
     st.markdown(f'<div class="context"><span>GRUPO DON POLLO &nbsp; / &nbsp; REPRODUCTORAS</span><span>{"ENTORNO DE PRÁCTICA" if DEMO else ""} {now():%d/%m/%Y}</span></div>',unsafe_allow_html=True)
+    if PRACTICE:st.info('Modo práctica: usa solo datos ficticios. No se guarda en Google Sheets, no se envían correos y al salir se descartan los registros.')
     if st.session_state.get('rt_flash'):st.success(st.session_state.pop('rt_flash'))
     def email_config14():
         return {} if DEMO else st.secrets.get('email',{})
@@ -1799,20 +1871,24 @@ elif __name__ == "__main__":
         if isinstance(e,dict) and not DEMO:
             try:
                 cfg=email_config14(); n=svc.state().get('notices14',{}).get(e.get('event_id'))
-                if n and cfg.get('enabled') is True and cfg.get('auto_send',True) is True:
+                if n and u['role']!='admin' and cfg.get('enabled') is True and cfg.get('auto_send',True) is True:
                     outcome=dispatch14(svc,cfg,n['id']);message+=' · Correo: '+outcome.lower()+'.'
-                elif n:message+=' · Aviso guardado en bandeja.'
+                elif n:message+=' · Aviso guardado en bandeja; no se envió automáticamente.'
             except Exception:message+=' · Actividad guardada; verifica el aviso en Administración.'
         if open_process and isinstance(e,dict):
-            st.session_state.rt_selected=e['entity_id'];st.session_state.rt_nav='Expedientes'
+            st.session_state.rt_selected=e['entity_id'];st.session_state.rt_nav='Expedientes';st.session_state.exp_mode145='work'
             for k in ('exp_period','exp_farm','exp_type','exp_select'):st.session_state.pop(k,None)
         st.session_state.rt_flash=message;st.rerun()
 
     def status(p):return display_status(p)
     def labels(p):return ', '.join(lots[k]['code'] for k in p['lots'])
+    def process_label145(p):
+        codes=[lots[k]['code'] for k in p['lots']]
+        shown=', '.join(codes[:3])+(' +'+str(len(codes)-3) if len(codes)>3 else '')
+        return f"{p['farm']} | {p['type']} | {shown} | {p['period']}"
     def nextstep(p):return STEPS[len(p['done'])][1] if p['status']=='En gestión' else '—'
     def go(p):
-        st.session_state.rt_selected=p['id'];st.session_state.rt_nav='Expedientes'
+        st.session_state.rt_selected=p['id'];st.session_state.rt_nav='Expedientes';st.session_state.exp_mode145='work'
         for k in ('exp_period','exp_farm','exp_type','exp_select'):st.session_state.pop(k,None)
         st.rerun()
     def filter_processes(prefix,all_period=False):
@@ -1838,7 +1914,7 @@ elif __name__ == "__main__":
             if p is None:style,node,mark='','◦','Programado'
             elif i<done:style,node,mark='done','✓','Realizado'
             elif p['status']!='En gestión':style,node,mark='','—','Cerrado'
-            elif i>done:style,node,mark='','•','Pendiente'
+            elif i>done:style,node,mark='','•','Pendiente de las anteriores'
             elif p['observation']:style,node,mark='observe','!','Observado'
             elif date_today()>due(p['period'],i):style,node,mark='late','!','Vencido'
             else:style,node,mark='active','◌','Por realizar'
@@ -1847,6 +1923,24 @@ elif __name__ == "__main__":
         groups=''.join([f'<div class="phase"><div class="phase-head">{phase_names[i]}</div>'+''.join(chunks[i*3:i*3+3])+'</div>' for i in range(3)])
         subtitle=esc('Calendario mensual · días 13 al 21' if p is None else f"{p['farm']} · {labels(p)}")
         st.markdown('<div class="timeline-card"><div class="timeline-head"><div class="timeline-top"><div><div class="timeline-title">Seguimiento del bono</div><div class="timeline-sub">'+subtitle+'</div></div><div class="timeline-pct">'+(str(pct)+'%' if p else '9 etapas')+'</div></div><div class="timeline-progress"><span style="width:'+str(pct)+'%"></span></div></div><div class="flow">'+groups+'</div></div>',unsafe_allow_html=True)
+    def journey145(p):
+        done=len(p['done']);active=p['status']=='En gestión';pct=round(done/len(STEPS)*100)
+        phase_html=[]
+        for label,start,end in PHASES145:
+            n=max(0,min(done,end)-start)
+            cls='complete' if n==end-start else ('focus' if active and start<=done<end else 'waiting')
+            icons=''.join(f'<span class="journey-dot {"checked" if j<done else "now" if active and j==done else ""}" title="{esc(SHORT_STEPS145[j])}">{("✓" if j<done else str(j+1))}</span>' for j in range(start,end))
+            phase_html.append(f'<div class="journey-phase {cls}"><div><strong>{esc(label)}</strong><small>{n}/{end-start}</small></div><div class="journey-dots">{icons}</div></div>')
+        st.markdown(f'<div class="journey"><div class="journey-top"><div><strong>Avance del bono</strong><small>{done} de {len(STEPS)} actividades completadas</small></div><b>{pct}%</b></div><div class="journey-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{pct}"><span style="width:{pct}%"></span></div><div class="journey-phases">{"".join(phase_html)}</div></div>',unsafe_allow_html=True)
+
+    def current145(p):
+        i=len(p['done']);day,name,role,hint=STEPS[i]
+        css,label=activity_status145(p,i);previous=SHORT_STEPS145[i-1] if i else 'Inicio del expediente';nxt=SHORT_STEPS145[i+1] if i+1<len(STEPS) else 'Bono finalizado'
+        st.markdown(f'<div class="step145"><div class="step145-meta"><span>ACTIVIDAD {i+1:02} / {len(STEPS):02}</span><span class="step145-state {css}">{esc(label)}</span></div><h2>{esc(name)}</h2><p class="step145-role">{esc(ROLES[role])} · Fecha prevista: {due(p["period"],i):%d/%m/%Y}</p><p>{esc(hint)}</p><div class="step145-neighbors"><span><b>Anterior:</b> {esc(previous)}</span><span><b>Siguiente:</b> {esc(nxt)}</span></div></div>',unsafe_allow_html=True)
+        if u['role']=='admin':
+            st.caption('Acceso administrador · puedes realizar esta actividad con tu usuario. El registro conservará tu identidad y el responsable previsto.')
+        if p['observation']:st.warning('Observación vigente: '+p['observation']['evidence'])
+
     def cards(ps):
         if not ps:empty('Aún no hay expedientes','Registra un lote y crea un expediente para comenzar.');return
         for p in ps:
@@ -1875,9 +1969,9 @@ elif __name__ == "__main__":
             return rows
         except RuleError as ex:st.error(str(ex));return None
 
-    def create_process_ui():
+    def create_process_ui(expanded=False):
         if not can_create:return
-        with st.expander('＋ Iniciar un bono',expanded=not bool(processes)):
+        with st.expander('＋ Iniciar un bono',expanded=expanded or not bool(processes)):
             st.caption('Selecciona la granja, el periodo y los lotes. Puedes incorporar nuevos lotes sin salir de esta pantalla.')
             farm=st.selectbox('Granja del expediente',farms,key='new_pr_farm')
             a,b=st.columns(2);year=a.number_input('Año',min_value=2000,max_value=2099,value=date_today().year,step=1,key='new_year15');month=b.selectbox('Mes',list(range(1,13)),index=date_today().month-1,format_func=lambda m:f'{m:02}',key='new_month15')
@@ -1923,15 +2017,8 @@ elif __name__ == "__main__":
     def personal_table(rows):
         return [{'DNI':r['dni'],'Nombre':r['name'],'Cargo planilla':r['role'],'Área':r['area'],'Sección':r['section'],'Sede':r['site'],'Ingreso':r['start'],'Cese':r['end'],'Faltas planilla':r['absences']} for r in rows]
 
-    def show_personal():
-        hero('Maestro de personal','Carga la planilla habitual de Gestión Humana · sin formatos adicionales.')
-        live_manual(nav)
-        if not personal_enabled():st.warning('Almacenamiento de datos personales deshabilitado. El administrador debe verificar permisos del libro privado y activar REPROTRACK_PERSONAL_DATA_ENABLED en Secrets.');return
-        if u['role'] not in PERSONAL_ROLES or u['farm']!='Todas':st.info('Solo Gestión Humana, Coordinación y administración global pueden consultar este maestro.');return
-        payrolls=state.get('payrolls',{});periods=sorted(payrolls,reverse=True)
-        with st.container(key='rt_kpis_1645'):
-            for col,values in zip(st.columns(3),[('Periodos disponibles',len(periods),'Histórico de planillas','folder','#094780','#e6f0fa'),('Personal del último periodo',len(payrolls[periods[0]][-1]['rows']) if periods else 0,'Trabajadores identificados','list','#16845d','#e3f5eb'),('Versiones guardadas',sum(len(v) for v in payrolls.values()),'Cambios con trazabilidad','clock','#bd560c','#fff0e3')]):
-                with col:kpi(*values)
+    def payroll_import145():
+        payrolls=state.get('payrolls',{})
         with st.container(border=True):
             st.subheader('Actualizar planilla mensual');st.caption('Pestaña BD. Se importan exclusivamente personas vinculadas a Reproductoras por área o sección. No se guardan las demás columnas ni el Excel original.')
             upload=st.file_uploader('Planilla de Gestión Humana (.xlsx)',type=['xlsx'],key='master_upload')
@@ -1947,6 +2034,16 @@ elif __name__ == "__main__":
                             identity=st.checkbox('Confirmo que CODIGO TRABAJADOR corresponde al DNI oficial y que esta es la planilla autorizada.',key='id_confirm_'+parsed['digest'][:12]);replace=st.checkbox('Guardar como nueva versión del periodo (conserva el histórico y no altera expedientes anteriores).',key='replace_'+parsed['digest'][:12]) if vs else False
                             if st.button('Guardar planilla en la memoria',type='primary',disabled=not identity or (bool(vs) and not replace)):perform(lambda:svc.import_payroll(parsed,len(vs),replace),'Planilla importada. Disponible para participantes y asistencia.')
                 except RuleError as ex:st.error(str(ex))
+    def show_personal():
+        hero('Maestro de personal','Carga la planilla habitual de Gestión Humana · sin formatos adicionales.')
+        live_manual(nav)
+        if not personal_enabled():st.warning('Almacenamiento de datos personales deshabilitado. El administrador debe verificar permisos del libro privado y activar REPROTRACK_PERSONAL_DATA_ENABLED en Secrets.');return
+        if u['role'] not in PERSONAL_ROLES or u['farm']!='Todas':st.info('Solo Gestión Humana, Coordinación y administración global pueden consultar este maestro.');return
+        payrolls=state.get('payrolls',{});periods=sorted(payrolls,reverse=True)
+        with st.container(key='rt_kpis_1645'):
+            for col,values in zip(st.columns(3),[('Periodos disponibles',len(periods),'Histórico de planillas','folder','#094780','#e6f0fa'),('Personal del último periodo',len(payrolls[periods[0]][-1]['rows']) if periods else 0,'Trabajadores identificados','list','#16845d','#e3f5eb'),('Versiones guardadas',sum(len(v) for v in payrolls.values()),'Cambios con trazabilidad','clock','#bd560c','#fff0e3')]):
+                with col:kpi(*values)
+        payroll_import145()
         if periods:
             st.subheader('Consultar histórico');period=st.selectbox('Periodo de planilla',periods,key='master_period');vs=payrolls[period];v=st.selectbox('Versión',[x['revision'] for x in reversed(vs)],key='master_version_'+period);source=vs[v-1];st.caption('Importado por '+source['actor']+' · '+source['at']);query=norm(st.text_input('Buscar DNI, nombre o cargo',key='master_query'))
             rows=[r for r in source['rows'] if not query or query in norm(' '.join([r['dni'],r['name'],r['role']]))];st.dataframe(personal_table(rows),hide_index=True,use_container_width=True)
@@ -2047,14 +2144,21 @@ elif __name__ == "__main__":
         if not personal_enabled():st.warning('El administrador debe habilitar el almacenamiento de datos personales antes de continuar.');return
         key=p['id']+'_'+str(p['revision']);periods=sorted(state.get('payrolls',{}),reverse=True)
         if i==2:
-            if not periods:st.info('Gestión Humana debe importar la planilla mensual en Maestro de personal.');return
+            if not periods:
+                st.info('Primero registra la planilla habitual de Gestión Humana. Después podrás asignar participantes por lote.')
+                if u['role'] in PERSONAL_ROLES and u['farm']=='Todas':
+                    payroll_import145()
+                return
+            if p['period'] not in periods and u['role'] in PERSONAL_ROLES and u['farm']=='Todas':
+                with st.expander('Importar la planilla del periodo de evaluación'):
+                    payroll_import145()
             period=st.selectbox('Planilla de referencia',periods,index=periods.index(p['period']) if p['period'] in periods else 0,key='part_period_'+key);v=master_latest(state,period);st.caption(f"{len(v['rows'])} candidatos · versión {v['revision']} · la planilla no identifica granja o galpón, confirma cada asignación.")
             st.info('Descarga la matriz con el personal precargado. Cada columna corresponde a un lote. Escribe 100% o 50%, por ejemplo; deja en blanco o 0% los lotes sin participación. No necesitas seleccionar galpones. El cargo se confirma en la columna CARGO BONO.')
             st.download_button('01 · Descargar formato de participantes',xlsx_template('Participantes',p,state,period=period),file_name=f'{p["id"]}_01_Participantes.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='dpart_'+key)
             upload=st.file_uploader('02 · Subir participantes completados',type=['xlsx'],key='upart_'+key+'_'+period+'_'+str(v['revision']))
             if upload:
                 try:
-                    rows=parse_template(upload.getvalue(),'Participantes',p,state,period=period);valid=validate_participants(state,p,rows,period);st.success(f'{len(valid)} asignaciones válidas · {len({r["dni"] for r in valid})} personas')
+                    rows=parse_template(upload.getvalue(),'Participantes',p,state,period=period);valid=validate_participants145(state,p,rows,period);st.success(f'{len(valid)} asignaciones válidas · {len({r["dni"] for r in valid})} personas')
                     st.dataframe([{'DNI':r['dni'],'Nombre':r['name'],'Cargo bono':r['role'],'Lote':lots[r['lot']]['code'],'Participación %':r['pct']} for r in valid],hide_index=True,use_container_width=True)
                     confirmed=st.checkbox('Confirmo la asignación, participación y cargo de bono de cada trabajador, incluidos ingresos o ceses relevantes.',key='cp_'+key+'_'+hashlib.sha256(upload.getvalue()).hexdigest()[:12])
                     if st.button('03 · Confirmar participantes',type='primary',disabled=not confirmed,key='sp_'+key):perform(lambda:svc.submit_participants(p['id'],p['revision'],period,v['revision'],rows),'Participantes confirmados. Gestión Humana puede continuar.')
@@ -2080,9 +2184,6 @@ elif __name__ == "__main__":
             if not p.get('participants') or not p.get('attendance'):
                 st.warning('Debes confirmar participantes y asistencia antes de calcular el bono.');return
             calculation_step13(p,key)
-        with st.expander('Registrar una observación sin avanzar'):
-            why=st.text_area('Motivo',max_chars=500,key='struct_obs_'+key)
-            if st.button('Guardar observación',key='obs_'+key):perform(lambda:svc.change(p['id'],p['revision'],'OBSERVE',why),'Observación registrada.')
 
     nav=st.session_state.rt_nav
     if nav=='Centro de gestión':
@@ -2106,8 +2207,9 @@ elif __name__ == "__main__":
                 local=[p for p in ps if p['farm']==f]
                 with st.container(border=True):
                     a,b=st.columns([2,1]);a.markdown('**'+f+'**');a.caption(f'{len(local)} expediente(s)');progress=sum(len(p['done']) for p in local)/(9*len(local)) if local else 0;b.write(f'**{progress:.0%}**');st.progress(progress)
-        st.subheader('Calendario de actividades');timeline()
-        create_process_ui()
+        with st.expander('Consultar calendario mensual'):timeline()
+        if can_create and st.button('Iniciar nuevo bono',key='home_new',use_container_width=True):
+            st.session_state.exp_mode145='new';navigate('Expedientes')
     elif nav=='Flujo de bonos':
         hero('Flujo de bonos','Consulta el avance de los bonos, los responsables y las fechas de cada actividad.')
         live_manual(nav)
@@ -2115,7 +2217,8 @@ elif __name__ == "__main__":
         with st.container(key='rt_kpis_1822'):
             for col,values in zip(st.columns(3),[('Expedientes',len(ps),'En la selección','folder','#094780','#e6f0fa'),('Por atender',sum(p['status']=='En gestión' for p in ps),'Actividades en curso','clock','#bd560c','#fff0e3'),('Pagos registrados',sum(p['status']=='Pagado registrado' for p in ps),'Flujo completado','check','#16845d','#e3f5eb')]):
                 with col:kpi(*values)
-        create_process_ui()
+        if can_create and st.button('Iniciar nuevo bono',key='flow_new',use_container_width=True):
+            st.session_state.exp_mode145='new';navigate('Expedientes')
         if not ps:
             empty('Todavía no hay bonos en esta selección','El calendario se mantiene visible para que conozcas el flujo antes de registrar un expediente.')
             st.subheader('Calendario mensual · días 13 al 21');timeline()
@@ -2155,7 +2258,7 @@ elif __name__ == "__main__":
                         col.caption(typ);col.write('**'+(status(matches[0]) if matches else 'Sin expediente')+'**')
                         if matches and col.button('Consultar',key='lot_bono_'+v['id']+'_'+typ,use_container_width=True):go(matches[0])
             if can_create and st.button('Crear expediente de bono →',key='farm_exp',type='primary',use_container_width=True):
-                st.session_state['new_pr_farm']=farm;navigate('Expedientes')
+                st.session_state['new_pr_farm']=farm;st.session_state.exp_mode145='new';navigate('Expedientes')
         else:empty('Sin lotes registrados','Registra un lote para comenzar el bono.')
         if u['role']=='admin' and local:
             with st.expander('Administración · Eliminar lote incorrecto'):
@@ -2169,92 +2272,113 @@ elif __name__ == "__main__":
                             if ok:perform(lambda:svc.archive14(selection,lots[selection]['revision'],'LOT_ARCHIVE14',why),f'Lote {lots[selection]["code"]} retirado correctamente. Su historial se conserva.')
                             else:st.error('Confirma la eliminación.')
     elif nav=='Expedientes':
-        hero('Expedientes de bonos','Todo el expediente en un solo lugar: participantes, asistencia, cálculo y trazabilidad.')
+        hero('Expedientes de bonos','Completa una actividad a la vez, desde el cierre de lotes hasta el registro del pago.')
         live_manual(nav)
-        ps=filter_processes('exp',True)
-        if not ps:create_process_ui()
-        if not ps:cards(ps)
+        mode=st.session_state.get('exp_mode145','work' if processes else 'new')
+        if mode=='new' and can_create:
+            if processes and st.button('← Volver a mis expedientes',key='exp_back145'):
+                st.session_state.exp_mode145='work';st.rerun()
+            create_process_ui(expanded=True)
         else:
-            ids=[p['id'] for p in ps];selected=st.session_state.get('rt_selected')
-            if st.session_state.get('exp_select') not in ids:st.session_state.pop('exp_select',None)
-            pid=st.selectbox('Selecciona expediente',ids,index=ids.index(selected) if selected in ids else 0,format_func=lambda k:f"{processes[k]['farm']} | {processes[k]['type']} | {labels(processes[k])} | {processes[k]['period']}",key='exp_select')
-            p=processes[pid];st.session_state.rt_selected=pid
-            with st.container(border=True):
-                st.markdown('### '+p['type']);st.caption(p['id']+' · '+p['farm']+' · '+p['period']+' · Lotes '+labels(p));a,b,c=st.columns(3);a.metric('Avance',f'{len(p["done"])}/9');b.metric('Revisión',p['revision']);c.write('**'+status(p)+'**');c.caption(nextstep(p));st.progress(len(p['done'])/9)
-                if p['note']:st.write('Comentario: '+p['note'])
-                if p['observation']:st.warning('Observación vigente: '+p['observation']['evidence'])
-                if p.get('closure'):st.info('Motivo de cierre: '+p['closure']['evidence'])
-            if p['status']=='En gestión':
-                i=len(p['done']);day,name,role,hint=STEPS[i];st.markdown(f'<div class="current15"><span>ACTIVIDAD {i+1} DE 9 · DÍA {day}</span><h3>{esc(name)}</h3><p>{esc(ROLES[role])} · {due(p["period"],i):%d/%m/%Y}</p><p>{esc(hint)}</p></div>',unsafe_allow_html=True)
-                if i>=5:
-                    st.caption('Validación interna vinculada a la revisión exacta del cálculo. No ejecuta transferencias bancarias.')
-                    if p.get('calculation'):st.warning('El cálculo RT12 guardado no está conciliado; Coordinación debe devolver la etapa de cálculo antes de continuar.')
-                if i in (0,1) and u['role']==role:lot_stage_ui15(p,i)
-                elif i in (2,3,4) and u['role']==role:structured_step(p,i)
-                elif u['role']==role and i>=5 and not personal_enabled():
-                    st.warning('La administración debe habilitar los datos de personal antes de revisar la propuesta económica.')
-                elif u['role']==role and i>=5:
-                    try:
-                        identity,net=approval_ready14(state,p,i)
-                        st.markdown('**Propuesta conciliada · S/ '+f'{net:,.2f}'+'**')
-                        with st.expander('Revisar detalle económico antes de decidir',expanded=True):
-                            view_calc13(p,calculate13(state,p,p['calc13']['records']),'approval14_'+pid)
-                        with st.form('approve14_'+pid+'_'+str(p['revision'])):
-                            why=st.text_area('Constancia o sustento de tu decisión',max_chars=500)
-                            check=st.checkbox('Confirmo que revisé la propuesta y asumo la responsabilidad de esta actividad.' if i<8 else 'Confirmo que el pago fue efectivamente realizado fuera de la aplicación y cuento con sustento.')
-                            a,b=st.columns(2);yes=a.form_submit_button({5:'Validar cálculo',6:'Validar y consolidar',7:'Aprobar incentivo',8:'Confirmar pago'}[i],type='primary',use_container_width=True);no=b.form_submit_button('Registrar observación',use_container_width=True)
-                            if yes:
-                                if check:perform(lambda:svc.approve14(pid,p['revision'],i,why),'Decisión registrada con trazabilidad.')
-                                else:st.error('Confirma la revisión y responsabilidad.')
-                            if no:perform(lambda:svc.change(pid,p['revision'],'OBSERVE',why),'Observación registrada.')
-                    except RuleError as ex:
-                        st.warning(str(ex))
-                        with st.form('blocked_obs14_'+pid):
-                            why=st.text_area('Motivo de observación',max_chars=500)
-                            if st.form_submit_button('Registrar observación',use_container_width=True):perform(lambda:svc.change(pid,p['revision'],'OBSERVE',why),'Observación registrada.')
-                elif u['role']==role:
-                    with st.form('action_'+pid+'_'+str(p['revision'])):
-                        evidence=st.text_area('Referencia verificable o motivo de observación (sin DNI ni importes)',max_chars=500);confirmed=st.checkbox('Confirmo que he realizado y verificado esta actividad fuera del sistema.')
-                        a,b=st.columns(2);complete=a.form_submit_button('Marcar realizado',type='primary',use_container_width=True);observe=b.form_submit_button('Registrar observación',use_container_width=True)
-                        if complete:
-                            if not confirmed:st.error('Confirma la actividad antes de marcarla realizada.')
-                            else:perform(lambda:svc.change(pid,p['revision'],'COMPLETE',evidence),'Actividad registrada. El siguiente responsable ya puede continuar.')
-                        if observe:perform(lambda:svc.change(pid,p['revision'],'OBSERVE',evidence),'Observación registrada; el flujo permanece en esta actividad.')
-                else:st.info('Esta actividad corresponde a '+ROLES[role]+'. Tu perfil puede consultar su avance, pero no sustituir al responsable.')
-                if u['role']=='coordinador_cg':
-                    with st.expander('Devoluciones y cierre sin pago'):
-                        options=(['Devolver actividad anterior'] if i else [])+(['Cancelar expediente','No aplica pago'] if i<8 else [])
-                        if options:
-                            with st.form('reopen_'+pid+'_'+str(p['revision'])):
-                                action=st.selectbox('Acción',options);target=st.selectbox('Actividad a devolver',list(range(i)),format_func=lambda j:STEPS[j][1]) if i else None;why=st.text_area('Sustento obligatorio',max_chars=500);accept=st.checkbox('Entiendo que la devolución invalida las actividades posteriores.')
-                                if st.form_submit_button('Confirmar decisión',use_container_width=True):
-                                    if not accept:st.error('Confirma la decisión.')
-                                    else:perform(lambda:svc.change(pid,p['revision'],{'Devolver actividad anterior':'REOPEN','Cancelar expediente':'CANCEL','No aplica pago':'NOT_APPLICABLE'}[action],why,target),'Decisión registrada con trazabilidad.')
-            if u['role']=='admin' and p['status'] not in ('Pagado registrado','No aplica') and len(p['done'])<8:
-                with st.expander('Administración · Eliminar expediente incorrecto'):
-                    with st.form('archive_process14_'+pid):
-                        reason=st.text_area('Motivo de eliminación',max_chars=500);confirm_archive=st.checkbox('Confirmo retirar este expediente. La auditoría se mantiene.')
-                        if st.form_submit_button('Eliminar expediente',use_container_width=True):
-                            if confirm_archive:perform(lambda:svc.archive14(pid,p['revision'],'PROCESS_ARCHIVE14',reason),'Expediente retirado; histórico conservado.')
-                            else:st.error('Confirma la eliminación.')
-            with st.expander('Ver las 9 actividades y sus responsables',expanded=False):timeline(p)
-            if p.get('lot_refs15'):
-                with st.expander('Constancias de cierre y envío de lotes'):
-                    st.dataframe([{'Lote':lots[k]['code'],'Cierre':p['lot_refs15'].get('0',{}).get(k,''),'Envío':p['lot_refs15'].get('1',{}).get(k,'')} for k in p['lots']],hide_index=True,use_container_width=True)
-            tab1,tab2,tab3=st.tabs(['Personal y asistencia','Cálculo del bono','Historial de actividades'])
-            with tab1:
-                if not p.get('participants') and not p.get('attendance'):empty('Información aún no registrada','Los participantes y la asistencia estarán disponibles al completar sus actividades.')
-                personal_summary(p)
-            with tab2:
-                if not p.get('calculation') and not p.get('calc13'):
-                    if len(p['done'])>4:st.info(p['done'][4]['evidence'])
-                    else:empty('Sin herramienta registrada','La referencia de cálculo aparecerá al completar su actividad.')
-                calculation_summary(p)
-            with tab3:
-                st.subheader('Actividades realizadas');st.dataframe([{'Actividad':STEPS[d['step']][1],'Responsable':d['actor'],'Fecha':d['at'],'Referencia':d['evidence']} for d in p['done']],hide_index=True,use_container_width=True)
-                with st.expander('Historial de este expediente'):
-                    st.dataframe([{'Revisión':e['revision'],'Evento':e['event_type'],'Usuario':e['actor'],'Fecha':e['timestamp'],'Detalle':json.loads(e['payload_json']).get('evidence',e['event_type'])} for e in state['events'] if e['entity_id']==pid],hide_index=True,use_container_width=True)
-        if ps:create_process_ui()
+            with st.expander('Filtrar expedientes',expanded=False):ps=filter_processes('exp',True)
+            if not ps:
+                empty('Sin expedientes en la selección','Cambia los filtros o inicia un bono.')
+                if can_create and st.button('Iniciar nuevo bono',key='new_empty145',type='primary'):
+                    st.session_state.exp_mode145='new';st.rerun()
+            else:
+                ids=[p['id'] for p in ps];selected=st.session_state.get('rt_selected')
+                if st.session_state.get('exp_select') not in ids:st.session_state.pop('exp_select',None)
+                left,right=st.columns([4,1])
+                with left:
+                    pid=st.selectbox('Expediente',ids,index=ids.index(selected) if selected in ids else 0,format_func=lambda k:process_label145(processes[k]),key='exp_select')
+                with right:
+                    if can_create and st.button('＋ Nuevo bono',key='new145',use_container_width=True):
+                        st.session_state.exp_mode145='new';st.rerun()
+                p=processes[pid];st.session_state.rt_selected=pid
+                st.caption(f"{p['farm']} · {p['period']} · {p['type']} · Lotes {labels(p)}")
+                journey145(p)
+                if p['status']=='En gestión':
+                    i=len(p['done']);role=STEPS[i][2]
+                    with st.container(border=True,key='current_step145'):
+                        current145(p)
+                        if can_act(u,p['farm'],role):
+                            if i in (0,1):lot_stage_ui15(p,i)
+                            elif i in (2,3,4):
+                                structured_step(p,i)
+                                obs_key=pid+'_'+str(p['revision'])
+                                with st.expander('Registrar observación sin avanzar'):
+                                    why=st.text_area('Motivo',max_chars=500,key='struct_obs_'+obs_key)
+                                    if st.button('Guardar observación',key='obs_'+obs_key):perform(lambda:svc.change(pid,p['revision'],'OBSERVE',why),'Observación registrada.')
+                            elif not personal_enabled():
+                                st.warning('La administración debe habilitar los datos de personal antes de revisar la propuesta económica.')
+                            else:
+                                try:
+                                    identity,net=approval_ready14(state,p,i)
+                                    st.markdown('**Propuesta conciliada · S/ '+f'{net:,.2f}'+'**')
+                                    with st.expander('Revisar cálculo y distribución',expanded=False):
+                                        view_calc13(p,calculate13(state,p,p['calc13']['records']),'approval14_'+pid)
+                                    with st.form('approve14_'+pid+'_'+str(p['revision'])):
+                                        why=st.text_area('Constancia o sustento de tu decisión',max_chars=500)
+                                        check=st.checkbox(('Confirmo la revisión de esta actividad con mi usuario administrador.' if u['role']=='admin' else 'Confirmo que revisé la propuesta y asumo la responsabilidad de esta actividad.') if i<8 else 'Confirmo que el pago fue efectivamente realizado fuera de la aplicación y cuento con sustento.')
+                                        a,b=st.columns(2);yes=a.form_submit_button({5:'Validar y continuar',6:'Consolidar y continuar',7:'Aprobar incentivo',8:'Registrar pago'}[i],type='primary',use_container_width=True);no=b.form_submit_button('Registrar observación',use_container_width=True)
+                                        if yes:
+                                            if check:perform(lambda:svc.approve14(pid,p['revision'],i,why),'Decisión registrada con trazabilidad.')
+                                            else:st.error('Confirma la revisión y responsabilidad.')
+                                        if no:perform(lambda:svc.change(pid,p['revision'],'OBSERVE',why),'Observación registrada.')
+                                except RuleError as ex:
+                                    st.warning(str(ex))
+                                    with st.form('blocked_obs14_'+pid):
+                                        why=st.text_area('Motivo de observación',max_chars=500)
+                                        if st.form_submit_button('Registrar observación',use_container_width=True):perform(lambda:svc.change(pid,p['revision'],'OBSERVE',why),'Observación registrada.')
+                        else:
+                            st.info('En espera de '+ROLES[role]+'. Cuando confirme esta actividad, se habilitará la siguiente.')
+                        if i>=5:st.caption('La aprobación registra una decisión interna; no ejecuta transferencias bancarias.')
+                else:
+                    if p['status']=='Pagado registrado':st.success('Bono finalizado. Las nueve actividades y la constancia de pago están registradas.')
+                    else:st.info('Expediente cerrado: '+p['status']+'.')
+                    if p.get('closure'):st.caption('Motivo: '+p['closure']['evidence'])
+                with st.expander('Consultar recorrido completo (9 actividades)',expanded=False):timeline(p)
+                # El expediente histórico es opcional; no se cargan tablas ni exportaciones hasta elegir una.
+                details=st.selectbox('Consultar información registrada',['No mostrar','Constancias de lotes','Personal y asistencia','Cálculo del bono','Historial de actividades'],key='exp_details145_'+pid+'_'+str(p['revision']))
+                if details=='Constancias de lotes':
+                    if p.get('lot_refs15'):
+                        st.dataframe([{'Lote':lots[k]['code'],'Cierre':p['lot_refs15'].get('0',{}).get(k,''),'Envío':p['lot_refs15'].get('1',{}).get(k,'')} for k in p['lots']],hide_index=True,use_container_width=True)
+                    else:empty('Sin constancias de lotes','Se mostrarán cuando se complete el cierre o habilitación.')
+                elif details=='Personal y asistencia':
+                    if not personal_enabled() or u['role'] not in ('admin','gh','supervisor','asistente_cg','coordinador_cg','jefe_prod','gg'):st.info('Información reservada a los perfiles autorizados.')
+                    elif not p.get('participants') and not p.get('attendance'):empty('Información aún no registrada','Se habilitará después de confirmar participantes.')
+                    else:personal_summary(p)
+                elif details=='Cálculo del bono':
+                    if not personal_enabled() or u['role'] not in ('admin','gh','asistente_cg','coordinador_cg','jefe_prod','gg'):st.info('Información reservada a los perfiles autorizados.')
+                    elif not p.get('calculation') and not p.get('calc13'):
+                        if len(p['done'])>4:st.info(p['done'][4]['evidence'])
+                        else:empty('Sin herramienta registrada','Se mostrará después de conciliar el cálculo.')
+                    else:calculation_summary(p)
+                elif details=='Historial de actividades':
+                    st.caption(p['id']+' · Revisión '+str(p['revision']))
+                    if p['note']:st.write('Comentario: '+p['note'])
+                    st.dataframe([{'Actividad':STEPS[d['step']][1],'Responsable previsto':ROLES[STEPS[d['step']][2]],'Registrado por':done_actor145(d),'Fecha':d['at'],'Referencia':d['evidence']} for d in p['done']],hide_index=True,use_container_width=True)
+                    with st.expander('Diario completo del expediente'):
+                        st.dataframe([{'Revisión':e['revision'],'Evento':e['event_type'],'Usuario':e['actor'],'Perfil real':ROLES.get(e['role'],e['role']),'Fecha':e['timestamp'],'Detalle':json.loads(e['payload_json']).get('evidence',e['event_type'])} for e in state['events'] if e['entity_id']==pid],hide_index=True,use_container_width=True)
+                # Opciones excepcionales debajo del trabajo normal.
+                if p['status']=='En gestión' and can_act(u,p['farm'],'coordinador_cg'):
+                    with st.expander('Devolver actividad o cerrar sin pago'):
+                        i=len(p['done']);options=(['Devolver actividad anterior'] if i else [])+(['Cancelar expediente','No aplica pago'] if i<8 else [])
+                        action=st.selectbox('Acción',options,key='reopen_action145_'+pid+'_'+str(p['revision']))
+                        with st.form('reopen_'+pid+'_'+str(p['revision'])):
+                            target=st.selectbox('Actividad a devolver',list(range(i)),format_func=lambda j:f'{j+1}. {STEPS[j][1]}') if action=='Devolver actividad anterior' else None
+                            why=st.text_area('Sustento obligatorio',max_chars=500)
+                            accept=st.checkbox('Confirmo la devolución (invalida las actividades posteriores).' if action=='Devolver actividad anterior' else 'Confirmo el cierre sin pago.')
+                            if st.form_submit_button('Confirmar decisión',use_container_width=True):
+                                if not accept:st.error('Confirma la decisión.')
+                                else:perform(lambda:svc.change(pid,p['revision'],{'Devolver actividad anterior':'REOPEN','Cancelar expediente':'CANCEL','No aplica pago':'NOT_APPLICABLE'}[action],why,target),'Decisión registrada con trazabilidad.')
+                if u['role']=='admin' and p['status'] not in ('Pagado registrado','No aplica') and len(p['done'])<8:
+                    with st.expander('Administración · Eliminar expediente incorrecto'):
+                        with st.form('archive_process14_'+pid):
+                            reason=st.text_area('Motivo de eliminación',max_chars=500);confirm_archive=st.checkbox('Confirmo retirar este expediente. La auditoría se mantiene.')
+                            if st.form_submit_button('Eliminar expediente',use_container_width=True):
+                                if confirm_archive:perform(lambda:svc.archive14(pid,p['revision'],'PROCESS_ARCHIVE14',reason),'Expediente retirado; histórico conservado.')
+                                else:st.error('Confirma la eliminación.')
     elif nav=='Maestro de personal':
         show_personal()
     elif nav=='Histórico y auditoría':
@@ -2274,7 +2398,7 @@ elif __name__ == "__main__":
                 if rows:st.dataframe(rows,hide_index=True,use_container_width=True)
                 else:empty('Sin historial en esta selección','Cambia los filtros para consultar otros periodos.')
             with t2:
-                if journal:st.dataframe([{'Fecha':e['timestamp'],'Expediente':e['entity_id'],'Acción':e['event_type'],'Revisión':e['revision'],'Usuario':e['actor'],'Sustento':json.loads(e['payload_json']).get('evidence',e['event_type'])} for e in reversed(journal)],hide_index=True,use_container_width=True)
+                if journal:st.dataframe([{'Fecha':e['timestamp'],'Expediente':e['entity_id'],'Acción':e['event_type'],'Revisión':e['revision'],'Usuario':e['actor'],'Perfil real':ROLES.get(e['role'],e['role']),'Sustento':json.loads(e['payload_json']).get('evidence',e['event_type'])} for e in reversed(journal)],hide_index=True,use_container_width=True)
                 else:empty('Sin actividades registradas','El historial se actualiza al realizar cada actividad.')
         elif rows:st.dataframe(rows,hide_index=True,use_container_width=True)
         else:empty('Sin historial en esta selección','Cambia los filtros para consultar otros periodos.')
@@ -2294,14 +2418,14 @@ elif __name__ == "__main__":
                     st.subheader('Conexión y actualización');st.success('Lectura del diario completada.');st.caption('BonoRepro '+VERSION144)
                     if st.button('Actualizar información',type='primary'):st.rerun()
                     with st.expander('Detalles técnicos'):
-                        st.write('Modo: '+('SQLite local de práctica' if DEMO else 'Google Sheets · RT1_Granjas / RT1_Registro'));st.caption('Lectura correcta; no certifica los permisos del libro ni la concurrencia distribuida.')
+                        st.write('Modo: '+('Memoria temporal de sesión' if PRACTICE else 'SQLite local de práctica' if LOCAL_DEMO else 'Google Sheets · RT1_Granjas / RT1_Registro'));st.caption('Lectura correcta; no certifica los permisos del libro ni la concurrencia distribuida.')
                 if not DEMO:
                     st.subheader('Usuarios autorizados');users=load_users(st.secrets['reprotrack_auth']['users']);st.dataframe([{'Usuario':v['login'],'Nombre':v['name'],'Perfil':ROLES[v['role']],'Granja':v['farm']} for v in users.values()],hide_index=True,use_container_width=True);st.caption('Los usuarios y sus permisos se administran en Secrets.')
             else:st.info('La configuración de la plataforma corresponde a administración.')
         with t4:
             if u['role']!='admin':st.info('La gestión de los correos corresponde a administración.')
             else:
-                cfg=email_config14();st.caption('Modo práctica: no se envían correos.' if DEMO else ('Envíos habilitados' if cfg.get('enabled') is True else 'Envíos desactivados en Secrets. Los avisos se conservan.'))
+                cfg=email_config14();st.caption('Modo práctica: no se envían correos.' if DEMO else ('Envíos habilitados · las actividades registradas por administración dejan los avisos pendientes para envío manual.' if cfg.get('enabled') is True else 'Envíos desactivados en Secrets. Los avisos se conservan.'))
                 ns=list(state.get('notices14',{}).values());ns.sort(key=lambda x:x['created'],reverse=True)
                 with st.container(key='rt_kpis_2001'):
                     for col,values in zip(st.columns(3),[('Pendientes',sum(n['state']=='Pendiente' for n in ns),'Por gestionar','clock','#bd560c','#fff0e3'),('Aceptados',sum(n['state']=='Aceptado' for n in ns),'Por servidor de correo','check','#16845d','#e3f5eb'),('Por verificar',sum(n['state'] in ('En envío','Incierto','Rechazado') for n in ns),'Revisar antes de repetir','alert','#b73943','#fdebed')]):
@@ -2334,6 +2458,7 @@ elif __name__ == "__main__":
             with st.container(border=True):
                 st.markdown('**V1.3 · Gestión por lotes y conciliación**');st.caption('Matrices de participación y asistencia; cálculo operativo por lote y distribución por DNI.')
                 st.markdown('**Pendiente · Validación de criterios vigentes**');st.caption('Confirmación de discrepancias entre criterios y hoja operativa; conciliación de pagos aprobados.')
+                st.markdown('**V1.4.5 · Ruta cronológica y acceso de administración**');st.caption('Una actividad a la vez, con acceso transversal y auditoría de identidad real.')
                 st.markdown('**V1.4 · Notificaciones y aprobaciones**');st.caption('Avisos persistentes, validación digital por responsable y registro de decisiones.')
                 st.markdown('**V1.6 · Business Review**');st.caption('Indicadores gerenciales, históricos y análisis económico.')
             st.warning('El modelo RT13 requiere criterios vigentes confirmados. La aprobación interna no ejecuta transferencias. V1.5: consolidación y exportación de pagos aprobados.')
