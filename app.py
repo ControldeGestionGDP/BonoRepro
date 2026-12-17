@@ -3024,38 +3024,8 @@ elif __name__ == "__main__":
                         st.session_state[draftkey+'_excel_ok']=True;st.rerun()
                     except (RuleError,ValueError,KeyError,TypeError) as ex:st.error(str(ex))
                 if st.session_state.pop(draftkey+'_excel_ok',False):st.success('Matriz actualizada. Revisa y confirma participantes para guardar el registro.')
-            with st.expander('Asignación masiva por grupos',expanded=True):
-                group=st.selectbox('Filtrar por cargo bono',['Todos','Sin asignar']+allowed,key='part_group_'+draftkey)
-                eligible=[i for i,r in enumerate(updated) if group=='Todos' or (group=='Sin asignar' and not r['Cargo bono']) or r['Cargo bono']==group]
-                select_all=st.checkbox('Seleccionar todo el grupo',key='part_all_'+draftkey+str(epoch)+group)
-                chosen=eligible if select_all else st.multiselect('Trabajadores a modificar',eligible,format_func=lambda i:updated[i]['DNI']+' · '+updated[i]['Nombre']+' · '+str(updated[i]['Cargo bono'] or 'Sin cargo'),key='part_group_people_'+draftkey+str(epoch)+group)
-                a,b=st.columns(2)
-                newrole=a.selectbox('Cargo bono',['Conservar cargo']+allowed,key='part_group_role_'+draftkey)
-                targets=b.multiselect('Lotes a modificar',cols[4:],key='part_group_lots_'+draftkey)
-                change_pct=st.checkbox('Modificar porcentajes',value=True,key='part_group_change_'+draftkey)
-                pct=st.number_input('Participación por lote (%)',min_value=0.0,max_value=100.0,value=100.0,step=5.0,key='part_group_pct_'+draftkey,disabled=not change_pct)
-                st.caption('Si cambias el cargo solo para algunos lotes, se separará la fila para conservar los cargos de los demás lotes.')
-                if st.button(f'Aplicar a {len(chosen)} filas',disabled=not chosen or not targets or (not change_pct and newrole=='Conservar cargo'),key='part_group_apply_'+draftkey):
-                    draft['undo']=[dict(r) for r in updated]; result=[]
-                    for i,r in enumerate(updated):
-                        r=dict(r)
-                        if i not in chosen:result.append(r);continue
-                        if newrole!='Conservar cargo' and newrole!=r['Cargo bono']:
-                            other=dict(r);other['Cargo bono']=newrole
-                            for c in cols[4:]:
-                                if c in targets:r[c]=None;other[c]=pct if change_pct else other[c]
-                                else:other[c]=None
-                            if any(r[c] not in (None,0) for c in cols[4:]):result.append(r)
-                            result.append(other)
-                        else:
-                            if change_pct:
-                                for c in targets:r[c]=pct
-                            result.append(r)
-                    draft['rows']=result;draft['epoch']+=1;st.rerun()
-                if st.button('Deshacer última asignación masiva',disabled='undo' not in draft,key='part_undo_'+draftkey):
-                    draft['rows']=draft.pop('undo');draft['epoch']+=1;st.rerun()
-            counts=Counter(r['Cargo bono'] or 'Sin asignar' for r in updated)
-            st.caption('Filas por cargo: '+' · '.join(f'{k}: {v}' for k,v in counts.items()))
+            if 'undo' in draft and st.button('Deshacer última importación de Excel',key='part_undo_'+draftkey):
+                draft['rows']=draft.pop('undo');draft['epoch']+=1;st.rerun()
             # Keep the editor baseline stable across reruns; commit edits before changing the row set.
             if st.button('Aplicar cambios de la matriz',key='part_apply_'+draftkey):
                 draft['rows']=updated;draft['epoch']+=1;st.rerun()
