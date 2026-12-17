@@ -1399,6 +1399,17 @@ def mail_period146(v):
         y,m=map(int,period_ok(v).split('-'));return months[m-1].capitalize()+' '+str(y)
     except (RuleError,ValueError,IndexError):return str(v)
 
+def friendly_filename(p,label):
+    y,m=p['period'].split('-'); month=('Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic')[int(m)-1]
+    safe=lambda v:re.sub(r'[^A-Za-z0-9]+','_',norm(v)).strip('_')
+    return f"{label}_{safe(p['farm'])}_{safe(p['type'])}_{month}{y}.xlsx"
+
+def edited_recipients(raw,mode):
+    addresses=list(dict.fromkeys(x.lower() for x in re.split(r'[,;\s]+',raw.strip()) if x))
+    if not addresses or len(addresses)>100 or any(not email14_valid(x) or not x.endswith('@donpollo.pe') for x in addresses):raise RuleError('Ingresa destinatarios corporativos válidos.')
+    if mode=='prueba' and addresses!=[TEST_EMAIL146]:raise RuleError('En prueba solo se permite el destinatario de prueba.')
+    return addresses
+
 def message14(cfg,n,recipients):
     sender=cfg.get('sender','');url=cfg.get('app_url','')
     if not email14_valid(sender):raise RuleError('Remitente inválido.')
@@ -1407,7 +1418,7 @@ def message14(cfg,n,recipients):
     h=lambda x:_html.escape(str(x or '—'),quote=True)
     mode=notice_delivery146(n)['mode'];is_test=mode=='prueba';is_sample=n.get('sample146',False)
     prefix='[PRUEBA] ' if is_test else ''
-    subject=f"{prefix}BonoRepro | {n['action']} | {n['farm']} | {n['period']}"
+    subject=prefix+(n.get('custom_subject') or f"BonoRepro | {n['action']} | {n['farm']} | {n['period']}")
     period=mail_period146(n['period']);completed=n.get('completed146')
     progress=f'{completed}/9' if isinstance(completed,int) and 0<=completed<=9 else '—'
     pct=f'{round(completed/9*100)}%' if isinstance(completed,int) and 0<=completed<=9 else '—'
@@ -1425,6 +1436,7 @@ def message14(cfg,n,recipients):
     if is_sample:intro='Este mensaje utiliza datos ficticios para validar el formato y el envío de BonoRepro. No corresponde a una aprobación ni a un pago real.'
     elif is_test:intro='Este aviso de prueba corresponde a una actividad registrada en BonoRepro. No fue distribuido a los destinatarios oficiales.'
     elif closed:intro='Se registró el cierre de un expediente de bonos de reproductoras. A continuación, el estado registrado en la plataforma.'
+    if n.get('custom_note'):intro+=' '+n['custom_note']
     fields=[('Granja',n['farm']),('Periodo',period),('Tipo de bono',n['type']),('Lotes',', '.join(n['lots'])),('Actividad registrada',actual),('Registrado por',n.get('actor','—')),('Fecha de registro',when),('Expediente',n['pid'])]
     rows=[]
     for i,(label,value) in enumerate(fields):
@@ -1462,7 +1474,9 @@ def message14(cfg,n,recipients):
           "<p style='font-size:13px;line-height:1.6;color:#263B52;margin:22px 0 0'>Saludos cordiales,<br><b>Gerencia de Planeamiento Estratégico</b></p>"
           "</td></tr><tr><td align='center' bgcolor='#E8F0F7' style='background-color:#E8F0F7;padding:16px;color:#5B728A;font-size:11px'>Notificación automatizada | BonoRepro · Grupo Don Pollo</td></tr></table></td></tr></table></body></html>")
     body=(('PRUEBA · '+('Datos ficticios. ' if is_sample else '')+'No enviado a la lista oficial.\n\n') if is_test else '')+intro+'\n\n'+f'Avance: {progress} ({pct})\nEstado: {status}\nSiguiente actividad: {next_name}\nResponsable: {responsible}\nFecha prevista: {planned}\n\n'+'\n'.join(f'{k}: {v}' for k,v in fields)+(f'\n\n{url}' if url else '')+'\n\nGerencia de Planeamiento Estratégico | Grupo Don Pollo'
-    msg=EmailMessage();msg['Subject']=subject;msg['From']=sender;msg['To']=', '.join(recipients);msg['Message-ID']=f'<bonorepro-{n["id"]}@{sender.split("@")[1]}>';msg.set_content(body,cte='quoted-printable');msg.add_alternative(rich,subtype='html',cte='quoted-printable');return msg,rich
+    msg=EmailMessage();msg['Subject']=subject;msg['From']=sender;msg['To']=', '.join(recipients);msg['Message-ID']=f'<bonorepro-{n["id"]}@{sender.split("@")[1]}>';msg.set_content(body,cte='quoted-printable');msg.add_alternative(rich,subtype='html',cte='quoted-printable')
+    for filename,blob in n.get('attachments',[]):msg.add_attachment(blob,maintype='application',subtype='vnd.openxmlformats-officedocument.spreadsheetml.sheet',filename=filename)
+    return msg,rich
 
 def send14(cfg,n,recipients):
     msg,rich=message14(cfg,n,recipients);mode=cfg.get('transport','smtp')
@@ -1472,6 +1486,7 @@ def send14(cfg,n,recipients):
         data=urlencode({'client_id':client,'client_secret':secret,'scope':'https://graph.microsoft.com/.default','grant_type':'client_credentials'}).encode()
         with urlopen(Request(f'https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token',data=data),timeout=20) as r:token=json.load(r)['access_token']
         payload={'message':{'subject':str(msg['Subject']),'body':{'contentType':'HTML','content':rich},'toRecipients':[{'emailAddress':{'address':a}} for a in recipients]},'saveToSentItems':True}
+        if n.get('attachments'):payload['message']['attachments']=[{'@odata.type':'#microsoft.graph.fileAttachment','name':name,'contentType':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','contentBytes':base64.b64encode(blob).decode()} for name,blob in n['attachments']]
         with urlopen(Request('https://graph.microsoft.com/v1.0/users/'+quote(cfg['sender'],safe='')+'/sendMail',data=json.dumps(payload).encode(),headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'},method='POST'),timeout=20) as r:
             if r.status!=202:raise RuntimeError('Respuesta Graph no confirmada')
     elif mode=='smtp':
@@ -1497,7 +1512,7 @@ def dispatch14(svc,cfg,nid,admin_only=False,transport=send14,notice=None):
     if not n or n['id']!=nid or n['state']!='Pendiente':raise RuleError('Aviso no pendiente.')
     recipients=route14(cfg,n);message14(cfg,n,recipients)
     mode=notice_delivery146(n)['mode']
-    claim=svc.mail_event14(nid,n['revision'],'MAIL_CLAIM14',{'recipients':recipients,'mode146':mode},admin_only)
+    claim=svc.mail_event14(nid,n['revision'],'MAIL_CLAIM14',{'recipients':recipients,'mode146':mode,**({'edited147':True,'subject':n.get('custom_subject',''),'note':n.get('custom_note',''),'attachments':[name for name,_ in n.get('attachments',[])]} if n.get('edited147') else {})},admin_only)
     try:
         transport(cfg,n,recipients);result,detail='Aceptado','Aceptado por el servidor; no confirma entrega final.'
     except (smtplib.SMTPAuthenticationError,smtplib.SMTPRecipientsRefused,smtplib.SMTPSenderRefused,smtplib.SMTPDataError,RuleError):
@@ -1729,7 +1744,9 @@ def apply(s,e):
         n=s.get('notices14',{}).get(key)
         if n and (n.get('delivery146') or 'mode146' in p):
             d=notice_delivery146(n)
-            if p.get('mode146')!=d['mode'] or p.get('recipients')!=d['recipients']:raise RuleError('El modo o los destinatarios no coinciden con el aviso registrado.')
+            if p.get('edited147') is True:
+                if p.get('mode146')!=d['mode'] or edited_recipients(';'.join(p['recipients']),d['mode'])!=p['recipients']:raise RuleError('Destinatarios no válidos.')
+            elif p.get('mode146')!=d['mode'] or p.get('recipients')!=d['recipients']:raise RuleError('El modo o los destinatarios no coinciden con el aviso registrado.')
     _apply146_prev(s,e)
     if kind=='MAIL_CLAIM14' and 'mode146' in p:
         s['notices14'][key]['mode_sent146']=p['mode146']
@@ -1762,7 +1779,7 @@ def automatic_notice146(svc,cfg,e,practice=False,transport=send14):
     if e['event_type']=='LOT_BATCH15' and not json.loads(e['payload_json']).get('process'):return ''
     if practice:return ' · Práctica: sin envío de correo.'
     if cfg.get('enabled') is not True:return ' · Correo en cola (desactivado en Secrets).'
-    if cfg.get('auto_send',True) is not True:return ' · Correo en cola (envío manual).'
+    return ' · Aviso pendiente de revisión y envío manual.'
     n=svc.state().get('notices14',{}).get(e['event_id'])
     if not n:return ''
     result=dispatch14(svc,cfg,n['id'],transport=transport,notice=n)
@@ -2515,6 +2532,47 @@ elif __name__ == "__main__":
             for k in ('exp_period','exp_farm','exp_type','exp_select'):st.session_state.pop(k,None)
         st.session_state.rt_flash=message;st.rerun()
 
+    def stage_mail_ui(p):
+        notices=[n for n in state.get('notices14',{}).values() if n['pid']==p['id'] and n.get('activity') and (u['role']=='admin' or n.get('actor')==u['login'])]
+        if not notices:return
+        notices.sort(key=lambda n:n['created'],reverse=True)
+        with st.expander('Notificar actividad realizada por correo',expanded=True):
+            lookup={n['id']:n for n in notices}
+            nid=st.selectbox('Actividad registrada',list(lookup),format_func=lambda k:lookup[k]['activity']+' · '+lookup[k]['state'],key='stage_mail_'+p['id'])
+            n=lookup[nid];d=notice_delivery146(n);mode=d['mode'];cfg=email_config14()
+            st.caption('Siguiente responsable: '+ROLES.get(n.get('next_role146',n['role']),'—')+' · '+MAIL_MODES146[mode])
+            if n['state']!='Pendiente':st.info('Estado del aviso: '+n['state']);return
+            raw=st.text_area('Para (correos corporativos)',value='; '.join(d['recipients']),key='mail_to_'+nid,disabled=mode=='prueba')
+            subject=st.text_input('Asunto',value=f"BonoRepro | {n['activity']} | {n['farm']} | {mail_period146(n['period'])}",max_chars=180,key='mail_sub_'+nid)
+            note=st.text_area('Mensaje adicional',max_chars=1000,key='mail_note_'+nid)
+            attachments=[]
+            step=next((j for j,v in enumerate(STEPS) if v[1]==n['activity']),-1)
+            if mode=='oficial' and step in (2,3,4,5,6,7,8) and len(p['done'])==step+1 and personal_enabled():
+                if st.checkbox('Adjuntar Excel confirmado de esta etapa',key='mail_att_'+nid):
+                    try:
+                        if step==2 and p.get('participants'):attachments=[(friendly_filename(p,'Participantes_confirmados'),xlsx_template('Participantes',p,state,period=p['participants']['period'],filled=True))]
+                        elif step==3 and p.get('attendance'):
+                            a=p['attendance'];attachments=[(friendly_filename(p,'Asistencia_confirmada'),xlsx_template('Asistencia',p,state,start=a['start'],end=a['end'],filled=True))]
+                        elif p.get('calc13'):attachments=[(friendly_filename(p,'Calculo_bono'),export_calc13(p,calculate13(state,p,p['calc13']['records'])))]
+                        if not attachments:st.warning('No hay Excel confirmado disponible.')
+                    except Exception:st.warning('No se pudo generar el adjunto.');return
+            try:
+                recipients=edited_recipients(raw,mode)
+                if not subject.strip() or '\n' in subject or '\r' in subject:raise RuleError('Asunto inválido.')
+                if sum(len(b) for _,b in attachments)>2_000_000:raise RuleError('Adjuntos superiores a 2 MB.')
+                draft={**n,'delivery146':{**d,'recipients':recipients},'edited147':True,'custom_subject':subject.strip(),'custom_note':note,'attachments':attachments}
+                if st.checkbox('Vista previa del correo',key='mail_preview_'+nid):
+                    import streamlit.components.v1 as components
+                    _,markup=message14({**cfg,'sender':cfg.get('sender') or TEST_EMAIL146},draft,recipients);components.html(markup,height=750,scrolling=True)
+                if attachments:st.caption('Adjunto: '+', '.join(a for a,_ in attachments))
+                ok=st.checkbox('Confirmo destinatarios y contenido del correo',key='mail_ok_'+nid)
+                if st.button('Enviar correo',key='mail_send_'+nid,type='primary',disabled=not ok or DEMO or cfg.get('enabled') is not True):
+                    try:
+                        result=dispatch14(svc,cfg,nid,notice=draft);st.session_state.rt_flash='Correo: '+result;st.rerun()
+                    except (RuleError,StorageError) as ex:st.warning(str(ex))
+                    except Exception:st.error('Envío no confirmado. Consulta la bandeja de avisos antes de repetir.')
+            except RuleError as ex:st.warning(str(ex))
+
     def status(p):return display_status(p)
     def labels(p):return ', '.join(lots[k]['code'] for k in p['lots'])
     def process_label145(p):
@@ -2700,7 +2758,7 @@ elif __name__ == "__main__":
         method=st.radio('Sustento de la actividad',['Una constancia para todos','Excel por lote'],horizontal=True,key='stage15_mode_'+key,help='Elige una sola constancia común o un archivo con referencias individuales.')
         label='Confirmar '+('cierre de lotes' if i==0 else 'envío de lotes')+' y continuar'
         if method=='Excel por lote':
-            st.download_button('Descargar formato precargado',stage_template15(p,state,i),file_name=f'{p["id"]}_{i+1:02}_'+('Cierre' if i==0 else 'Envio')+'.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='stage15_down_'+key,use_container_width=True)
+            st.download_button('Descargar formato precargado',stage_template15(p,state,i),file_name=friendly_filename(p,'Cierre_lotes' if i==0 else 'Envio_lotes'),mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='stage15_down_'+key,use_container_width=True)
             up=st.file_uploader('Subir formato completado',type=['xlsx'],key='stage15_up_'+key)
             refs=None
             if up:
@@ -2786,12 +2844,12 @@ elif __name__ == "__main__":
             source=p['participants'];rows=source['rows'];st.subheader('Participantes confirmados');a,b,c=st.columns(3);a.metric('Personas',len({r['dni'] for r in rows}));b.metric('Asignaciones',len(rows));c.metric('Planilla fuente',source['period']);st.caption('Versión de planilla '+str(source['master_revision'])+' · datos congelados al confirmar.')
             with st.expander('Ver participantes y descargar Excel'):
                 st.dataframe([{'DNI':r['dni'],'Nombre':r['name'],'Cargo planilla':r['payroll_role'],'Cargo bono':r['role'],'Lote':lots[r['lot']]['code'],'Participación %':r['pct']} for r in rows],hide_index=True,use_container_width=True)
-                st.download_button('Descargar participantes confirmados',xlsx_template('Participantes',p,state,period=source['period'],filled=True),file_name=f'{p["id"]}_Participantes_confirmados.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='export_p_'+p['id'])
+                st.download_button('Descargar participantes confirmados',xlsx_template('Participantes',p,state,period=source['period'],filled=True),file_name=friendly_filename(p,'Participantes_confirmados'),mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='export_p_'+p['id'])
         if p.get('attendance'):
             source=p['attendance'];st.subheader('Asistencia confirmada');st.caption(f"Evaluación: {source['start']} a {source['end']} · {len(source['rows'])} registros DNI/lote")
             with st.expander('Ver asistencia y descargar Excel'):
                 st.dataframe([{'DNI':r['dni'],'Lote':lots[r['lot']]['code'],'Faltas sugeridas':r['suggested'],'Faltas confirmadas':r['faltas'],'Sustento':r['note']} for r in source['rows']],hide_index=True,use_container_width=True)
-                st.download_button('Descargar asistencia confirmada',xlsx_template('Asistencia',p,state,start=source['start'],end=source['end'],filled=True),file_name=f'{p["id"]}_Asistencia_confirmada.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='export_a_'+p['id'])
+                st.download_button('Descargar asistencia confirmada',xlsx_template('Asistencia',p,state,start=source['start'],end=source['end'],filled=True),file_name=friendly_filename(p,'Asistencia_confirmada'),mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='export_a_'+p['id'])
 
     def view_calc13(p,calc,tag):
         a,b,c=st.columns(3);a.metric('Lotes',len(calc['lots']));b.metric('Trabajadores',len(calc['totals']));c.metric('Propuesta total',f"S/ {calc['net']:,.2f}")
@@ -2809,7 +2867,7 @@ elif __name__ == "__main__":
                 st.dataframe([{k:('' if v is None else str(v)) for k,v in f.items()} for f in field_rows144(p['type'],r,r['calc'])],hide_index=True,use_container_width=True)
                 st.dataframe([{'Celda':k,'Parámetro':PARAM_FIELDS144.get(k,k),'Valor':v} for k,v in r.get('params',{}).items()],hide_index=True,use_container_width=True)
                 st.caption('Origen de pago: '+str((r.get('payment') or {}).get('column','—'))+' · Total original: '+str((r.get('payment') or {}).get('total_excel','Sin dato histórico')))
-        st.download_button('Descargar cálculo y conciliación (Excel)',export_calc13(p,calc),file_name=f"{p['id']}_revision_calculo.xlsx",mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='calc13_export_'+tag,use_container_width=True)
+        st.download_button('Descargar cálculo y conciliación (Excel)',export_calc13(p,calc),file_name=friendly_filename(p,'Revision_calculo'),mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='calc13_export_'+tag,use_container_width=True)
     def calculation_step13(p,key):
         st.markdown('### 1. Importar herramienta productiva')
         st.caption('Utiliza el Excel de bonos de la granja y etapa correspondiente. Se leen únicamente los lotes seleccionados y sus variables; no se almacena el archivo original.')
@@ -2919,7 +2977,7 @@ elif __name__ == "__main__":
                         draft['rows'].append(dict(zip(cols,[d,r['name'],r['role'],suggest if suggest in allowed else '',*[None]*len(p['lots'])])))
                     draft['epoch']+=1;st.rerun()
             else:
-                st.download_button('Descargar formato vacío de participantes',matrix13('Participantes',p,state,period=period,blank=True),file_name=f'{p["id"]}_Participantes.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='dpart_'+draftkey)
+                st.download_button('Descargar formato vacío de participantes',matrix13('Participantes',p,state,period=period,blank=True),file_name=friendly_filename(p,'Participantes'),mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='dpart_'+draftkey)
                 upload=st.file_uploader('Subir formato completado',type=['xlsx'],key='upart_'+draftkey)
                 if upload and st.button('Agregar desde Excel',key='part_import_'+draftkey):
                     try:
@@ -2949,7 +3007,7 @@ elif __name__ == "__main__":
             st.session_state[pendingkey]={'epoch':epoch,'rows':updated}
             with st.expander('Completar participación en Excel',expanded=True):
                 st.caption('Descarga únicamente los participantes seleccionados, con sus cargos y porcentajes actuales. Completa los porcentajes en Excel (ej. 75%) y vuelve a subir el archivo.')
-                st.download_button('01 · Descargar matriz precargada',matrix13('Participantes',p,state,period=period,draft_rows=updated),file_name=f'{p["id"]}_Matriz_participantes.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='part_export_selected_'+draftkey)
+                st.download_button('01 · Descargar matriz precargada',matrix13('Participantes',p,state,period=period,draft_rows=updated),file_name=friendly_filename(p,'Matriz_participantes'),mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='part_export_selected_'+draftkey)
                 completed=st.file_uploader('02 · Subir matriz completada',type=['xlsx'],key='part_replace_upload_'+draftkey+str(epoch))
                 if completed and st.button('03 · Validar y actualizar matriz',key='part_replace_'+draftkey):
                     try:
@@ -3027,7 +3085,7 @@ elif __name__ == "__main__":
             except RuleError as ex:st.error(str(ex));return
             missing=[m for m in months if m not in state.get('payrolls',{})]
             if missing:st.warning('Sin planilla en '+', '.join(missing)+'. Completa faltas verificadas y sustento; nunca se asume cero.')
-            st.download_button('01 · Descargar formato de asistencia precargado',xlsx_template('Asistencia',p,state,start=start,end=end),file_name=f'{p["id"]}_02_Asistencia.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='datt_'+key)
+            st.download_button('01 · Descargar formato de asistencia precargado',xlsx_template('Asistencia',p,state,start=start,end=end),file_name=friendly_filename(p,'Asistencia'),mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='datt_'+key)
             upload=st.file_uploader('02 · Subir asistencia completada',type=['xlsx'],key='uatt_'+key+'_'+start+'_'+end)
             if upload:
                 try:
@@ -3199,6 +3257,7 @@ elif __name__ == "__main__":
                             if p['status']=='Pagado registrado':st.success('Bono finalizado · Pago registrado.')
                             else:st.info('Expediente cerrado: '+p['status']+'.')
                             if p.get('closure'):st.caption('Motivo: '+p['closure']['evidence'])
+                    stage_mail_ui(p)
                 elif view=='Consultar':
                     with st.container(key='detail146'):
                         tour150('detail:'+pid,'Consultar expediente',[step150('Información registrada','Selecciona lotes, datos de personal, cálculo o historial disponibles en tu perfil. No modifica el bono.','detail_view147_')])
@@ -3293,7 +3352,7 @@ elif __name__ == "__main__":
                 st.subheader('Notificaciones automáticas')
                 if DEMO:status_mail='Práctica temporal · correos bloqueados'
                 elif not send_enabled:status_mail='Correo deshabilitado · activa [email].enabled en Secrets'
-                elif cfg.get('auto_send',True) is not True:status_mail='Envío manual · auto_send deshabilitado en Secrets'
+                elif True:status_mail='Envío manual · revisar destinatarios y confirmar'
                 else:status_mail='Envío automático · '+MAIL_MODES146[policy['mode']]
                 st.markdown(f'<div class="mail-mode146 {"disabled" if not send_enabled else "official" if policy["mode"]=="oficial" else ""}">{esc(status_mail)}</div>',unsafe_allow_html=True)
                 with st.form('mail_policy146_'+str(policy['revision'])):
@@ -3302,7 +3361,7 @@ elif __name__ == "__main__":
                     st.markdown('**Destinatarios oficiales base**')
                     st.write(' · '.join(OFFICIAL_BASE146))
                     extras=st.text_area('Agregar correos oficiales (@donpollo.pe)',value='\n'.join(policy['extras']),height=90,placeholder='Un correo por línea; también puedes separar con coma o punto y coma.')
-                    confirm=st.checkbox('Autorizo el modo elegido; en Oficial se enviará automáticamente a toda la lista.')
+                    confirm=st.checkbox('Autorizo el modo elegido; en Oficial se habilita la revisión y envío manual.')
                     if st.form_submit_button('Guardar configuración',type='primary',use_container_width=True):
                         if not confirm:st.warning('Confirma la configuración.')
                         else:perform(lambda:svc.configure_mail146(policy['revision'],mode_choice,extras),'Configuración guardada. Se aplicará a los próximos avisos.')
