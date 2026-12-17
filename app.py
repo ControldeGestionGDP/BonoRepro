@@ -1,4 +1,4 @@
-"""BonoRepro V1.9.8 | gestión por lote, aprobaciones y avisos corporativos.
+"""BonoRepro V1.9.10 | gestión por lote, aprobaciones y avisos corporativos.
 El diario es la única fuente de verdad. No se modifica ni borra el historial.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='1.9.8'
+VERSION144='1.9.10'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -2174,10 +2174,16 @@ def message14(cfg,n,recipients):
         note=str(n.get('custom_note',payment_intro198(n)))
         note_html=_html.escape(note,quote=True).replace('\r\n','\n').replace('\n','<br>')
         warning='<p style="color:#A65A16"><b>PRUEBA — No autoriza ningún pago.</b></p>' if is_test else ''
-        heading='Bono aprobado para pago' if not is_test else 'Vista de prueba · autorización de pago'
-        subject=prefix+(n.get('custom_subject') or f"Autorización de pago | {n['farm']} | {period}")
-        rich=f'<html><body style="font-family:Arial;color:#263B52;background:#F1F5F9"><table width="100%" cellpadding="18" cellspacing="0" bgcolor="#FFFFFF" style="max-width:800px;margin:auto"><tr><td bgcolor="#094780" style="color:white"><small>GRUPO DON POLLO | GERENCIA GENERAL</small><h2>{heading}</h2>{h(n["type"])} · {h(n["farm"])} · {h(period)}</td></tr><tr><td bgcolor="#ED701B" height="4" style="padding:0">&nbsp;</td></tr><tr><td>{warning}<p style="line-height:1.6">{note_html}</p><table width="100%" cellpadding="14" bgcolor="#F1F5F9"><tr><td>IMPORTE {"DE REFERENCIA" if is_test else "TOTAL AUTORIZADO"}<h1 style="color:#094780">{money(x["net"])}</h1>{x["count"]} trabajadores con pago · {x["lots"]} lotes</td></tr></table><p>Lotes: {h(", ".join(map(str,n["lots"])))}</p><p>Se adjunta la relación de trabajadores e importes para pago.</p><p>Saludos cordiales,<br><b>Gerencia General</b></p></td></tr></table></body></html>'
-        body=('PRUEBA — No autoriza ningún pago.\n\n' if is_test else '')+note+f'\n\n{heading} | {n["farm"]} | {period}\nImporte: {money(x["net"])}\nTrabajadores con pago: {x["count"]}\nLotes: '+', '.join(map(str,n['lots']))+'\nSe adjunta la relación de trabajadores e importes para pago.\n\nGerencia General'
+        heading='Autorización de pago'
+        stage='Cierre de Levante' if n['type']==TYPES[0] else str(n['type'])
+        subject=prefix+(n.get('custom_subject') or f"Autorización de pago de bono | {n['farm']} | {n['type']} | {period}")
+        lot_names=' · '.join(map(str,n['lots']))
+        filename=next((name for name,blob in n.get('attachments',[])), 'Relación de pago.xlsx')
+        amount_label='IMPORTE DE REFERENCIA' if is_test else 'IMPORTE TOTAL AUTORIZADO'
+        details=[('Granja',n['farm']),('Concepto','Bono de '+str(n['type'])),('Periodo',period),('Lotes',lot_names)]
+        detail_rows=''.join(f'<tr><td width="32%" style="padding:9px;border-bottom:1px solid #DFE8F2;color:#526B80">{h(k)}</td><td style="padding:9px;border-bottom:1px solid #DFE8F2">{h(v)}</td></tr>' for k,v in details)
+        rich=f'''<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"></head><body style="margin:0;background:#F1F5F9;font-family:Arial,Helvetica,sans-serif;color:#263B52"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#F1F5F9"><tr><td align="center" style="padding:20px 8px"><table role="presentation" width="760" cellspacing="0" cellpadding="0" bgcolor="#FFFFFF" style="width:100%;max-width:760px"><tr><td bgcolor="#094780" style="padding:26px;color:#FFFFFF"><div style="font-size:11px;font-weight:bold">GRUPO DON POLLO · GERENCIA GENERAL</div><div style="font-size:27px;font-weight:bold;margin-top:10px">{heading}</div><div style="font-size:16px;margin-top:6px">Bono de reproductoras</div><div style="font-size:13px;color:#DCE8F4;margin-top:8px">{h(n['farm'])} | {h(stage)} | {h(period)}</div></td></tr><tr><td bgcolor="#ED701B" height="4" style="font-size:1px;line-height:4px">&nbsp;</td></tr><tr><td style="padding:24px;font-size:14px;line-height:1.6">{warning}<p style="margin:0 0 20px">{note_html}</p><table role="presentation" width="100%" cellspacing="0" cellpadding="14" bgcolor="#F1F5F9"><tr><td colspan="2" style="color:#526B80;font-size:12px;font-weight:bold">{amount_label}<div style="font-size:34px;color:#094780;font-weight:bold;line-height:1.3">{money(x['net'])}</div></td></tr><tr><td width="50%" style="border-top:1px solid #DCE5ED;color:#526B80;font-size:12px">Trabajadores con pago<div style="font-size:25px;font-weight:bold;color:#094780">{x['count']}</div></td><td style="border-top:1px solid #DCE5ED;color:#526B80;font-size:12px">Lotes comprendidos<div style="font-size:25px;font-weight:bold;color:#094780">{x['lots']}</div></td></tr></table><h3 style="color:#094780;font-size:16px;margin:24px 0 8px">Información del pago</h3><table width="100%" cellspacing="0" cellpadding="0">{detail_rows}</table><table role="presentation" width="100%" cellspacing="0" cellpadding="12" style="margin-top:20px;border:1px solid #DCE5ED"><tr><td><b style="color:#094780">Relación de pago {'de referencia' if is_test else 'autorizada'}</b><br><span style="font-size:12px;color:#526B80">{x['count']} beneficiarios · Archivo Excel adjunto</span><br><span style="font-size:12px;color:#094780">{h(filename)}</span></td></tr></table><p style="margin-top:24px">Saludos cordiales,<br><b>Gerencia General</b></p></td></tr><tr><td align="center" bgcolor="#E8F0F7" style="padding:12px;font-size:11px;color:#526B80">BonoRepro · Grupo Don Pollo</td></tr></table></td></tr></table></body></html>'''
+        body=('PRUEBA — No autoriza ningún pago.\n\n' if is_test else '')+note+f'\n\n{heading} | {n["farm"]} | {stage} | {period}\n{amount_label}: {money(x["net"])}\nTrabajadores con pago: {x["count"]}\nLotes comprendidos: {x["lots"]}\nLotes: {lot_names}\nExcel adjunto: {filename}\n\nSaludos cordiales,\nGerencia General'
     msg=EmailMessage();msg['Subject']=subject;msg['From']=sender;msg['To']=', '.join(recipients);msg['Message-ID']=f'<bonorepro-{n["id"]}@{sender.split("@")[1]}>';msg.set_content(body,cte='quoted-printable');msg.add_alternative(rich,subtype='html',cte='quoted-printable')
     cc=edited_cc(';'.join(n.get('cc',[])),recipients)
     if cc:msg['Cc']=', '.join(cc)
@@ -2239,7 +2245,7 @@ def payment_notice198(n):
 
 def payment_intro198(n):
     stage='cierre de Levante' if n['type']==TYPES[0] else n['type']
-    return f"Se autoriza el pago del bono correspondiente al {stage}, lotes {', '.join(map(str,n['lots']))}. Favor proceder con la gestión del pago según el detalle adjunto."
+    return f"Buenos días,\n\nSe autoriza el pago del bono correspondiente al {stage}, lotes {', '.join(map(str,n['lots']))}. Favor proceder con la gestión del pago según el detalle adjunto."
 
 def executive_package193(state,n,user):
     from openpyxl import Workbook
@@ -3610,9 +3616,9 @@ elif __name__ == "__main__":
             raw=st.text_area('Para (correos corporativos)',value='; '.join(d['recipients']),key='mail_to_'+nid)
             raw_cc=st.text_area('CC (con copia)',key='mail_cc_'+nid,placeholder='correo@donpollo.pe; otro@donpollo.pe')
             if mode=='prueba':st.caption('Prueba: asunto [PRUEBA]. En Cálculo del bono se adjunta el Excel real; verifica los destinatarios corporativos.')
-            subject=st.text_input('Asunto',value=(f"Autorización de pago | {n['farm']} | {mail_period146(n['period'])}" if payment_notice198(n) else f"Solicitud de aprobación de bono | {n['farm']} | {mail_period146(n['period'])}" if executive_notice193(n) else f"BonoRepro | {'Rectificación · ' if n.get('action')=='Rectificación registrada' else ''}{n['activity']} | {n['farm']} | {mail_period146(n['period'])}"),max_chars=180,key='mail_sub_'+nid)
+            subject=st.text_input('Asunto',value=(f"Autorización de pago de bono | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if payment_notice198(n) else f"Solicitud de aprobación de bono | {n['farm']} | {mail_period146(n['period'])}" if executive_notice193(n) else f"BonoRepro | {'Rectificación · ' if n.get('action')=='Rectificación registrada' else ''}{n['activity']} | {n['farm']} | {mail_period146(n['period'])}"),max_chars=180,key='mail_sub_'+nid)
             if payment_notice198(n):
-                note=st.text_area('Mensaje del correo (editable)',value=('Mensaje de prueba. '+payment_intro198(n) if mode=='prueba' else payment_intro198(n)),max_chars=4000,height=150,key='mail_intro198_'+nid)
+                note=st.text_area('Mensaje del correo (editable)',value=payment_intro198(n),max_chars=4000,height=150,key='mail_intro198_'+nid)
             elif executive_notice193(n):
                 note=st.text_area('Mensaje del correo (editable)',value=executive_intro195(n,[lots[k]['code'] for k in p['lots']]),max_chars=4000,height=150,key='mail_intro195_'+nid,help='Puedes cambiar el saludo y toda la introducción. Los importes, lotes, validaciones y el Excel se generan automáticamente.')
             else:
