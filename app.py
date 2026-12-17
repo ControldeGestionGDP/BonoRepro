@@ -328,7 +328,9 @@ def open_xlsx(blob):
     except RuleError:raise
     except Exception as ex:raise RuleError('Excel .xlsx inválido o ilegible.') from ex
 
-def parse_payroll(blob):
+def parse_payroll(blob, reference_period=None):
+    reference_period=period_ok(reference_period or date_today().strftime("%Y-%m"))
+    undated=0
     w=open_xlsx(blob); issues=[]; rows=[]; periods=set(); all_codes=Counter(); total=0
     try:
         if 'BD' not in w.sheetnames:raise RuleError('La planilla debe contener la pestaña BD.')
@@ -337,13 +339,14 @@ def parse_payroll(blob):
         idx={}
         for k,choices in aliases.items():
             found=[i for i,n in enumerate(names) if n in choices]
+            if not found and k in ('period','absences'):continue
             if len(found)!=1:raise RuleError('Columna ausente o ambigua: '+choices[0])
             idx[k]=found[0]
         for n,cells in enumerate(it,2):
             if n>50000:raise RuleError('La hoja excede 50 mil filas.')
             if not any(c.value is not None for c in cells):continue
             total+=1
-            val=lambda k:cells[idx[k]].value
+            val=lambda k:cells[idx[k]].value if k in idx else None
             cell=cells[idx['dni']]; candidate='REPRODUCTOR' in norm(val('area')) or 'REPRODUCTOR' in norm(val('section'))
             try:code=dni(cell.value,getattr(cell,'number_format',''))
             except RuleError as ex:
@@ -352,17 +355,19 @@ def parse_payroll(blob):
             all_codes[code]+=1
             if not candidate:continue
             try:
-                period=month_field(val('period'));periods.add(period)
+                try:period=month_field(val('period'));periods.add(period)
+                except RuleError:period=None;undated+=1
                 start=date_field(val('start'));end=date_field(val('end'))
                 if start and end and end<start:raise RuleError('Cese anterior al ingreso.')
-                a=val('absences'); a=None if a is None or a=='' else numeric(a,'Faltas planilla',31)
+                a=val('absences'); a=None if period is None or a is None or a=='' else numeric(a,'Faltas planilla',31)
                 rows.append({'dni':code,'name':clean(val('name'),'Nombre',150),'role':clean(val('role'),'Cargo',100),'area':clean(val('area'),'Área',100),'section':text(val('section'))[:100],'site':clean(val('site'),'Sede',100),'start':start,'end':end,'absences':a})
             except RuleError as ex:issues.append(f'Fila {n}: {ex}')
         duplicated={r['dni'] for r in rows if all_codes[r['dni']]>1}
         if duplicated:issues.append(f'{len(duplicated)} códigos de candidatos aparecen repetidos en la planilla. Corregir origen antes de importar.')
-        if len(periods)!=1:issues.append('La selección debe pertenecer a un solo periodo válido.')
+        if len(periods)>1:issues.append('La planilla contiene varios meses identificados. Separa los meses para evitar mezclar asistencia.')
+        if undated and periods and reference_period not in periods:issues.append('Hay filas sin mes y filas con mes identificado. Selecciona como referencia el mes identificado.')
         if not rows:issues.append('No se encontraron registros de Reproductoras por área o sección.')
-        return {'period':next(iter(periods)) if len(periods)==1 else '', 'rows':sorted(rows,key=lambda r:r['dni']),'issues':issues,'total':total,'digest':hashlib.sha256(blob).hexdigest()}
+        return {'period':next(iter(periods)) if len(periods)==1 else reference_period, 'undated':undated, 'rows':sorted(rows,key=lambda r:r['dni']),'issues':issues,'total':total,'digest':hashlib.sha256(blob).hexdigest()}
     finally:w.close()
 
 def payroll_digest(rows):return hashlib.sha256(json.dumps(rows,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
@@ -2601,7 +2606,7 @@ elif __name__ == "__main__":
         return personal_enabled() and u['role'] in PERSONAL_ROLES and u['farm']=='Todas'
 
     def payroll_pending148(p):
-        return p['status']=='En gestión' and len(p['done']) in (1,2,3) and p['period'] not in state.get('payrolls',{})
+        return p['status']=='En gestión' and len(p['done']) in (1,2,3) and not state.get('payrolls',{})
 
     def actionable148(p):
         return p['status']=='En gestión' and (can_act(u,p['farm'],STEPS[len(p['done'])][2]) or (can_manage_payroll148() and payroll_pending148(p)))
@@ -2620,7 +2625,7 @@ elif __name__ == "__main__":
                     responsible=ROLES[STEPS[done][2]]
                     st.markdown(f'<div class="next148"><div><small>Actividad actual</small><b>{esc(nextstep(p))}</b><small>{esc(responsible)} · Hasta el {deadline}</small></div></div>',unsafe_allow_html=True)
                     if can_manage_payroll148() and payroll_pending148(p):
-                        st.caption('Planilla del periodo pendiente · Gestión Humana puede cargarla desde el expediente.')
+                        st.caption('Planilla de referencia pendiente · Gestión Humana puede cargarla desde el expediente.')
                 else:
                     st.caption('Pago registrado' if p['status']=='Pagado registrado' else 'Este expediente ya no está en ejecución.')
                 if st.button('Abrir expediente →',key='open_'+p['id'],type='primary' if actionable148(p) else 'secondary',use_container_width=True):go(p)
@@ -2718,11 +2723,12 @@ elif __name__ == "__main__":
         if not can_manage_payroll148():return
         payrolls=state.get('payrolls',{})
         with st.container(key='br147_payroll'):
-            st.subheader('Actualizar planilla mensual');st.caption('Pestaña BD. Se importan exclusivamente personas vinculadas a Reproductoras por área o sección. No se guardan las demás columnas ni el Excel original.')
+            st.subheader('Actualizar planilla de referencia');st.caption('Pestaña BD. Se importan exclusivamente personas vinculadas a Reproductoras por área o sección. No se guardan las demás columnas ni el Excel original.')
             upload=st.file_uploader('Planilla de Gestión Humana (.xlsx)',type=['xlsx'],key='master_upload')
             if upload:
                 try:
-                    parsed=parse_payroll(upload.getvalue());a,b,c=st.columns(3);a.metric('Filas leídas',parsed['total']);b.metric('Candidatos',len(parsed['rows']));c.metric('Observaciones',len(parsed['issues']));st.caption('Periodo detectado: '+(parsed['period'] or 'No válido'))
+                    ref=st.date_input('Mes de referencia si el archivo no indica corte',value=date_today().replace(day=1),key='master_reference');parsed=parse_payroll(upload.getvalue(),ref.strftime('%Y-%m'));a,b,c=st.columns(3);a.metric('Filas leídas',parsed['total']);b.metric('Candidatos',len(parsed['rows']));c.metric('Observaciones',len(parsed['issues']));st.caption('Periodo detectado: '+(parsed['period'] or 'No válido'))
+                    if parsed['undated']:st.info('Hay filas sin corte válido. Se usará el mes de referencia indicado para identificar personal; sus faltas no se asumirán como asistencia histórica.')
                     if parsed['issues']:st.error('\n'.join(parsed['issues'][:30]))
                     else:
                         st.dataframe(personal_table(parsed['rows']),hide_index=True,use_container_width=True)
@@ -2754,7 +2760,8 @@ elif __name__ == "__main__":
         # This panel never completes the production step or changes its owner.
         if i not in (1,2,3) or not personal_enabled() or not can_manage_payroll148():return
         payrolls=state.get('payrolls',{})
-        current=payrolls.get(p['period'],[])
+        latest=max(payrolls,key=lambda k:payrolls[k][-1]['at']) if payrolls else None
+        current=payrolls.get(latest,[])
         if i==3:
             caption='Carga los meses faltantes del intervalo de evaluación; la asistencia se confirma por separado.'
             expanded=not bool(current)
@@ -2764,8 +2771,8 @@ elif __name__ == "__main__":
         with st.expander('Planilla de Gestión Humana · '+('Disponible' if current else 'Pendiente'),expanded=expanded):
             if current:
                 v=current[-1]
-                st.success(f'Planilla {p["period"]} registrada · versión {v["revision"]} · {len(v["rows"])} personas.')
-            else:st.warning(f'No hay planilla de {p["period"]}. Puedes importar el archivo habitual aquí.')
+                st.success(f'Planilla {latest} registrada · versión {v["revision"]} · {len(v["rows"])} personas.')
+            else:st.info('Todavía no hay una planilla de referencia. Puedes importar la última disponible aquí.')
             st.caption(caption)
             payroll_import145()
 
@@ -2866,9 +2873,7 @@ elif __name__ == "__main__":
             if not periods:
                 st.info('Gestión Humana debe registrar primero la planilla habitual en este expediente. Después podrás asignar participantes por lote.')
                 return
-            if p['period'] not in periods:
-                st.warning('No se ha cargado la planilla del periodo del bono. Si corresponde usar otro mes de referencia, selecciónalo expresamente y verifica que sea el correcto.')
-            period=st.selectbox('Planilla de referencia',periods,index=periods.index(p['period']) if p['period'] in periods else 0,key='part_period_'+key);v=master_latest(state,period);st.caption(f"{len(v['rows'])} candidatos · versión {v['revision']} · la planilla no identifica granja o galpón, confirma cada asignación.")
+            period=st.selectbox('Planilla de referencia',periods,index=periods.index(max(periods,key=lambda k:state['payrolls'][k][-1]['at'])),key='part_period_'+key);v=master_latest(state,period);st.caption(f"{len(v['rows'])} candidatos · versión {v['revision']} · la planilla no identifica granja o galpón, confirma cada asignación.")
             import pandas as pd
             master=master_index(state,period)
             draftkey='part_draft_'+u['login']+'_'+key+'_'+period+'_'+str(v['revision'])
@@ -3286,3 +3291,4 @@ elif __name__ == "__main__":
                             if st.form_submit_button('Reabrir aviso',use_container_width=True):
                                 if ok:perform(lambda:svc.mail_event14(nid,n['revision'],'MAIL_RETRY14',{'evidence':why},True),'Aviso habilitado para nuevo intento.')
                                 else:st.warning('Verifica el envío antes de repetir.')
+
