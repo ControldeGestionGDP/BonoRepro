@@ -2887,13 +2887,30 @@ elif __name__ == "__main__":
             allowed=[r for r in BONUS_ROLES if all(r in BONUS_FACTORS[family][g] for g in ('ROSS','COBB'))]
             cols=['DNI','Nombre','Cargo planilla','Cargo bono',*[f'% Lote {lots[l]["code"]}' for l in p['lots']]]
             st.caption('Agrega solo a quienes participaron. La planilla es una referencia, no una lista de beneficiarios.')
-            mode=st.radio('Cómo agregar participantes',['Buscar personal','Importar Excel'],horizontal=True,key='part_mode_'+draftkey)
-            if mode=='Buscar personal':
+            mode=st.radio('Cómo agregar participantes',['Pegar DNI','Buscar personal','Importar Excel'],horizontal=True,key='part_mode_'+draftkey)
+            if mode=='Pegar DNI':
+                raw=st.text_area('Pega los DNI desde Excel (uno por línea o separados por espacios, comas o punto y coma)',key='part_bulk_'+draftkey)
+                tokens=[x for x in re.split(r'[\s,;]+',raw.strip()) if x]
+                codes=list(dict.fromkeys(tokens)); existing={r['DNI'] for r in pending}
+                found=[d for d in codes if d in master and d not in existing]
+                missing=[d for d in codes if d not in master]
+                st.caption(f'{len(found)} nuevos · {len(codes)-len(found)-len(missing)} ya agregados · {len(tokens)-len(codes)} repetidos')
+                if missing:st.warning('DNI no encontrados o inválidos: '+', '.join(missing))
+                if found:
+                    with st.expander('Revisar trabajadores encontrados'):
+                        st.dataframe([{'DNI':d,'Nombre':master[d]['name'],'Cargo planilla':master[d]['role']} for d in found],hide_index=True,use_container_width=True)
+                if st.button('Agregar todos los encontrados',disabled=not found,key='part_bulk_add_'+draftkey):
+                    draft.pop('undo',None);draft['rows']=list(pending)
+                    for d in found:
+                        r=master[d];suggest=ROLE_SUGGEST.get(norm(r['role']),'')
+                        draft['rows'].append(dict(zip(cols,[d,r['name'],r['role'],suggest if suggest in allowed else '',*[None]*len(p['lots'])])))
+                    draft['epoch']+=1;st.rerun()
+            elif mode=='Buscar personal':
                 q=st.text_input('Buscar por DNI, nombres o apellidos',key='part_search_'+draftkey)
                 matches=[d for d,r in master.items() if q.strip() and all(t in norm(d+' '+r['name']) for t in norm(q).split()) and d not in {x['DNI'] for x in draft['rows']}]
                 selected=st.multiselect('Selecciona trabajadores',matches,format_func=lambda d:d+' · '+master[d]['name'],key='part_select_'+draftkey+str(epoch))
                 if st.button('Agregar seleccionados',disabled=not selected,key='part_add_'+draftkey):
-                    draft['rows']=list(pending)
+                    draft.pop('undo',None);draft['rows']=list(pending)
                     for d in selected:
                         r=master[d];suggest=ROLE_SUGGEST.get(norm(r['role']),'')
                         draft['rows'].append(dict(zip(cols,[d,r['name'],r['role'],suggest if suggest in allowed else '',*[None]*len(p['lots'])])))
@@ -2915,7 +2932,7 @@ elif __name__ == "__main__":
                             row[cols[4+p['lots'].index(r['lot'])]]=r['pct']
                         existing={(r['DNI'],r['Cargo bono']) for r in draft['rows']}
                         if existing & set(grouped):raise RuleError('Hay personas y cargos ya registrados. Retira esas filas antes de importar para evitar duplicados.')
-                        draft['rows']=list(pending);draft['rows'].extend(grouped.values());draft['imports'].append(digest);draft['epoch']+=1;st.rerun()
+                        draft.pop('undo',None);draft['rows']=list(pending);draft['rows'].extend(grouped.values());draft['imports'].append(digest);draft['epoch']+=1;st.rerun()
                     except RuleError as ex:st.error(str(ex))
             st.markdown('### Participantes seleccionados')
             if not draft['rows']:
@@ -2927,12 +2944,44 @@ elif __name__ == "__main__":
             edited=st.data_editor(frame,disabled=cols[:3],column_config=config,hide_index=True,use_container_width=True,key='part_editor_'+draftkey+str(epoch))
             updated=edited.astype(object).where(pd.notna(edited),None).to_dict('records')
             st.session_state[pendingkey]={'epoch':epoch,'rows':updated}
+            with st.expander('Asignación masiva por grupos',expanded=True):
+                group=st.selectbox('Filtrar por cargo bono',['Todos','Sin asignar']+allowed,key='part_group_'+draftkey)
+                eligible=[i for i,r in enumerate(updated) if group=='Todos' or (group=='Sin asignar' and not r['Cargo bono']) or r['Cargo bono']==group]
+                select_all=st.checkbox('Seleccionar todo el grupo',key='part_all_'+draftkey+str(epoch)+group)
+                chosen=eligible if select_all else st.multiselect('Trabajadores a modificar',eligible,format_func=lambda i:updated[i]['DNI']+' · '+updated[i]['Nombre']+' · '+str(updated[i]['Cargo bono'] or 'Sin cargo'),key='part_group_people_'+draftkey+str(epoch)+group)
+                a,b=st.columns(2)
+                newrole=a.selectbox('Cargo bono',['Conservar cargo']+allowed,key='part_group_role_'+draftkey)
+                targets=b.multiselect('Lotes a modificar',cols[4:],key='part_group_lots_'+draftkey)
+                change_pct=st.checkbox('Modificar porcentajes',value=True,key='part_group_change_'+draftkey)
+                pct=st.number_input('Participación por lote (%)',min_value=0.0,max_value=100.0,value=100.0,step=5.0,key='part_group_pct_'+draftkey,disabled=not change_pct)
+                st.caption('Si cambias el cargo solo para algunos lotes, se separará la fila para conservar los cargos de los demás lotes.')
+                if st.button(f'Aplicar a {len(chosen)} filas',disabled=not chosen or not targets or (not change_pct and newrole=='Conservar cargo'),key='part_group_apply_'+draftkey):
+                    draft['undo']=[dict(r) for r in updated]; result=[]
+                    for i,r in enumerate(updated):
+                        r=dict(r)
+                        if i not in chosen:result.append(r);continue
+                        if newrole!='Conservar cargo' and newrole!=r['Cargo bono']:
+                            other=dict(r);other['Cargo bono']=newrole
+                            for c in cols[4:]:
+                                if c in targets:r[c]=None;other[c]=pct if change_pct else other[c]
+                                else:other[c]=None
+                            if any(r[c] not in (None,0) for c in cols[4:]):result.append(r)
+                            result.append(other)
+                        else:
+                            if change_pct:
+                                for c in targets:r[c]=pct
+                            result.append(r)
+                    draft['rows']=result;draft['epoch']+=1;st.rerun()
+                if st.button('Deshacer última asignación masiva',disabled='undo' not in draft,key='part_undo_'+draftkey):
+                    draft['rows']=draft.pop('undo');draft['epoch']+=1;st.rerun()
+            counts=Counter(r['Cargo bono'] or 'Sin asignar' for r in updated)
+            st.caption('Filas por cargo: '+' · '.join(f'{k}: {v}' for k,v in counts.items()))
             # Keep the editor baseline stable across reruns; commit edits before changing the row set.
             if st.button('Aplicar cambios de la matriz',key='part_apply_'+draftkey):
                 draft['rows']=updated;draft['epoch']+=1;st.rerun()
             remove=st.multiselect('Retirar participantes',sorted({r['DNI'] for r in updated}),format_func=lambda d:d+' · '+master[d]['name'],key='part_remove_'+draftkey+str(epoch))
             if st.button('Retirar seleccionados',disabled=not remove,key='part_del_'+draftkey):
-                draft['rows']=[r for r in updated if r['DNI'] not in remove];draft['imports']=[];draft['epoch']+=1;st.rerun()
+                draft.pop('undo',None);draft['rows']=[r for r in updated if r['DNI'] not in remove];draft['imports']=[];draft['epoch']+=1;st.rerun()
             try:
                 rows=[]
                 for r in updated:
@@ -3291,4 +3340,3 @@ elif __name__ == "__main__":
                             if st.form_submit_button('Reabrir aviso',use_container_width=True):
                                 if ok:perform(lambda:svc.mail_event14(nid,n['revision'],'MAIL_RETRY14',{'evidence':why},True),'Aviso habilitado para nuevo intento.')
                                 else:st.warning('Verifica el envío antes de repetir.')
-
