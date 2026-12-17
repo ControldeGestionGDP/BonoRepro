@@ -1,4 +1,4 @@
-"""BonoRepro V1.9.0 | gestión por lote, aprobaciones y avisos corporativos.
+"""BonoRepro V1.9.1 | gestión por lote, aprobaciones y avisos corporativos.
 El diario es la única fuente de verdad. No se modifica ni borra el historial.
 """
 from __future__ import annotations
@@ -16,8 +16,8 @@ STEPS=(
  (14,'Enviar lotes para bonos','asistente_cg','Referencia de lotes habilitados y comunicación.'),
  (15,'Registrar participantes y % de participación','supervisor','Descargar, completar y confirmar participantes desde la planilla mensual.'),
  (17,'Registrar asistencia del personal','gh','Descargar la asistencia precargada, verificar faltas y confirmar.'),
- (18,'Enviar herramienta','asistente_cg','Calcula el bono desde sus indicadores y registra el sustento de revisión.'),
- (18,'Validar herramienta','jefe_prod','Verifica la herramienta de cálculo y registra tu conformidad u observación.'),
+ (18,'Cálculo del bono','asistente_cg','Calcula el bono desde sus indicadores y registra el sustento de revisión.'),
+ (18,'Validar bono','jefe_prod','Verifica la herramienta de cálculo y registra tu conformidad u observación.'),
  (19,'Validar y consolidar herramientas','coordinador_cg','Valida el cálculo conciliado y registra conformidad de Control de Gestión.'),
  (20,'Aprobar pago del incentivo','gg','Aprueba la propuesta conciliada y las validaciones precedentes.'),
  (21,'Gestionar pago del bono','gh','Referencia de confirmación de pago fuera de BonoRepro.'),
@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='1.9.0'
+VERSION144='1.9.1'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -1858,6 +1858,20 @@ def export_calc13(pr,calc):
             for cell in row:
                 if isinstance(cell.value,str):cell.data_type='s'
         o.freeze_panes='C2';w.active=0
+    extra=[('Resumen del bono',['CONCEPTO','VALOR'],[['Granja',pr['farm']],['Periodo',pr['period']],['Tipo',pr['type']],['Lotes',len(calc['lots'])],['Trabajadores',len(calc['totals'])],['Bruto S/',calc['gross']],['Neto S/',calc['net']]]),
+           ('Participación',['DNI','NOMBRE','LOTE','CARGO','PARTICIPACIÓN %'],[[r['dni'],r['name'],r['code'],r['role'],r['pct']/100] for r in calc['workers']]),
+           ('Asistencia',['DNI','NOMBRE','LOTE','FALTAS'],[[r['dni'],r['name'],r['code'],r['faltas']] for r in calc['workers']]),
+           ('Rectificaciones',['REVISIÓN','DNI','NOMBRE','FECHA','USUARIO','MOTIVO','BONO ANTERIOR','BONO CORREGIDO','DETALLE ANTERIOR','DETALLE CORREGIDO'],[[a['revision'],a['dni'],a['name'],a['at'],a['actor'],a['evidence'],a['worker_before'],a['worker_after'],json.dumps({'participantes':a['participants_before'],'asistencia':a['attendance_before']},ensure_ascii=False),json.dumps({'participantes':a['participants_after'],'asistencia':a['attendance_after']},ensure_ascii=False)] for a in pr.get('rectifications19',[])])]
+    for name,headers,rows in extra:
+        sh=w.create_sheet(name);sh.append(headers)
+        for row in rows:sh.append(row)
+        for cell in sh[1]:cell.fill=PatternFill('solid',fgColor='094780');cell.font=Font(color='FFFFFF',bold=True)
+        for row in sh.iter_rows(min_row=2):
+            for cell in row:
+                if isinstance(cell.value,str):cell.data_type='s'
+            if name=='Participación':row[4].number_format='0.00%'
+        for j in range(1,sh.max_column+1):sh.column_dimensions[get_column_letter(j)].width=36 if j==2 else 24
+        sh.freeze_panes='C2';sh.auto_filter.ref=sh.dimensions
     buf=io.BytesIO();w.save(buf);return buf.getvalue()
 
 
@@ -2094,6 +2108,7 @@ def message14(cfg,n,recipients):
     if is_sample:intro='Este mensaje utiliza datos ficticios para validar el formato y el envío de BonoRepro. No corresponde a una aprobación ni a un pago real.'
     elif is_test:intro='Este aviso de prueba corresponde a una actividad registrada en BonoRepro. No constituye una notificación oficial.'
     elif closed:intro='Se registró el cierre de un expediente de bonos de reproductoras. A continuación, el estado registrado en la plataforma.'
+    if calculation_notice191(n) and n.get('attachments'):intro+=' Se adjunta el Excel completo del cálculo del bono para su revisión y validación.'
     if n.get('custom_note'):intro+=' '+n['custom_note']
     fields=[('Granja',n['farm']),('Periodo',period),('Tipo de bono',n['type']),('Lotes',', '.join(n['lots'])),('Actividad registrada',actual),('Registrado por',n.get('actor','—')),('Fecha de registro',when),('Expediente',n['pid'])]
     rows=[]
@@ -2167,10 +2182,34 @@ def send14(cfg,n,recipients):
             if code!=250:raise smtplib.SMTPDataError(code,reply)
     else:raise RuleError('Transporte de correo no reconocido.')
 
+def calculation_notice191(n):
+    return n.get('activity') in ('Cálculo del bono','Enviar herramienta') and n.get('action') in ('Actividad completada','Rectificación registrada')
+
+def calculation_attachment191(state,n,user):
+    if not calculation_notice191(n):return []
+    pr=state['processes'].get(n['pid'])
+    if not pr or not scope(user,pr['farm']) or user['role'] not in ('admin','asistente_cg','coordinador_cg'):
+        raise RuleError('No autorizado para adjuntar el cálculo del bono.')
+    if (pr.get('pending_close') or {}).get('notice')!=n['id'] or len(pr['done'])!=4:
+        raise RuleError('El aviso no corresponde al cálculo vigente. Usa el expediente activo.')
+    saved=pr.get('calc13')
+    if not saved:raise RuleError('Guarda el cálculo antes de enviar el correo.')
+    calc=calculate13(state,pr,saved['records'])
+    if calc['blocked'] or calc['net']!=saved['net']:raise RuleError('El cálculo vigente no está conciliado.')
+    blob=export_calc13(pr,calc)
+    if len(blob)>2_000_000:raise RuleError('El Excel supera el límite de 2 MB.')
+    return [(friendly_filename(pr,'Calculo_Bono'),blob)]
+
 def dispatch14(svc,cfg,nid,admin_only=False,transport=send14,notice=None):
     if cfg.get('enabled') is not True:raise RuleError('Correo desactivado en Secrets.')
     n=notice if notice is not None else svc.state()['notices14'].get(nid)
     if not n or n['id']!=nid or n['state']!='Pendiente':raise RuleError('Aviso no pendiente.')
+    if calculation_notice191(n):
+        current=svc.state(); actual=current['notices14'].get(nid)
+        if not actual or actual['revision']!=n['revision'] or actual['state']!='Pendiente':raise RuleError('Aviso desactualizado.')
+        n={**n,'attachments':calculation_attachment191(current,actual,svc.user),'edited147':True}
+        recipients_check=route14(cfg,n)+n.get('cc',[])
+        if any(not email14_valid(a) or not a.lower().endswith('@donpollo.pe') for a in recipients_check):raise RuleError('El Excel contiene datos personales: solo destinatarios corporativos.')
     recipients=route14(cfg,n);message14(cfg,n,recipients)
     mode=notice_delivery146(n)['mode']
     claim=svc.mail_event14(nid,n['revision'],'MAIL_CLAIM14',{'recipients':recipients,'mode146':mode,**({'edited147':True,'cc':n.get('cc',[]),'subject':n.get('custom_subject',''),'note':n.get('custom_note',''),'attachments':[name for name,_ in n.get('attachments',[])]} if n.get('edited147') else {})},admin_only)
@@ -3238,7 +3277,7 @@ elif __name__ == "__main__":
             return [step150('Intervalo de evaluación','Define el mes inicial y final del periodo real de asistencia.','att_start_','att_end_'),step150('Descargar asistencia','La matriz ya incluye participantes y faltas sugeridas. Completa faltas confirmadas y sustento de las diferencias; nunca supongas cero si falta información.','datt_'),step150('Subir asistencia','Guarda y sube el Excel completado. Revisa los registros y corrige cualquier observación.','uatt_'),('Confirmar asistencia','Una vez revisadas las faltas reales y sus sustentos, marca la confirmación y registra la actividad.',fallback150('sa_','uatt_')+','+key150('ca_'))]
         if i==4:
             return [step150('Excel original de cálculo','Descarga la plantilla de indicadores, complétala y súbela. También puedes importar un HC como fuente de datos.','calc13_input_'),('Verificar lotes y columnas','Si aparecen varias columnas para un lote, elige la correspondiente. Revisa los indicadores y la propuesta calculada.',key150('calc13_col_')+','+key150('calc13_pay_')+','+fallback150('calc13_ref_','calc13_input_')),('Registrar propuesta calculada','Ingresa la referencia, confirma los criterios y pagos previos y registra la propuesta si las validaciones son correctas.',fallback150('calc13_save_','calc13_input_')+','+key150('calc13_ref_')+','+key150('calc13_ok_'))]
-        name={5:'Validar cálculo',6:'Consolidar bono',7:'Aprobar incentivo',8:'Registrar pago'}[i]
+        name={5:'Validar bono',6:'Consolidar bono',7:'Aprobar incentivo',8:'Registrar pago'}[i]
         return [step150('Ver distribución y cálculo','Abre el detalle y verifica los importes conciliados por lote y trabajador.','show_approval146_'),(name,('Registra el sustento del pago ya efectuado fuera de BonoRepro; la aplicación no transfiere dinero.' if i==8 else 'Escribe el sustento de la decisión, marca la confirmación y registra la actividad. Solo confirma si los importes son correctos.'),'[data-testid="stForm"]:has('+key150('br150_approvalref_')+')')]
 
     def live_manual(page,force=False):
@@ -3465,12 +3504,20 @@ elif __name__ == "__main__":
                 return
             raw=st.text_area('Para (correos corporativos)',value='; '.join(d['recipients']),key='mail_to_'+nid)
             raw_cc=st.text_area('CC (con copia)',key='mail_cc_'+nid,placeholder='correo@donpollo.pe; otro@donpollo.pe')
-            if mode=='prueba':st.caption('Prueba: se enviará a los correos que indiques, con asunto [PRUEBA] y sin adjuntos de personal.')
+            if mode=='prueba':st.caption('Prueba: asunto [PRUEBA]. En Cálculo del bono se adjunta el Excel real; verifica los destinatarios corporativos.')
             subject=st.text_input('Asunto',value=f"BonoRepro | {'Rectificación · ' if n.get('action')=='Rectificación registrada' else ''}{n['activity']} | {n['farm']} | {mail_period146(n['period'])}",max_chars=180,key='mail_sub_'+nid)
             note=st.text_area('Mensaje adicional',max_chars=1000,key='mail_note_'+nid)
             attachments=[]
             step=next((j for j,v in enumerate(STEPS) if v[1]==n['activity']),-1)
-            if mode=='oficial' and step in (2,3,4,5,6,7,8) and len(p['done'])==step and personal_enabled():
+            if calculation_notice191(n):
+                try:
+                    if not personal_enabled():raise RuleError('Habilita el tratamiento de datos personales.')
+                    attachments=calculation_attachment191(state,n,u)
+                    st.caption('Excel completo obligatorio · '+attachments[0][0])
+                    st.download_button('Descargar Excel que se adjuntará',attachments[0][1],attachments[0][0],key='mail_download_'+nid)
+                except RuleError as ex:st.warning(str(ex));return
+                except Exception:st.error('No se pudo generar el Excel completo.');return
+            elif mode=='oficial' and step in (2,3,4,5,6,7,8) and len(p['done'])==step and personal_enabled():
                 if st.checkbox('Adjuntar Excel confirmado de esta etapa',key='mail_att_'+nid):
                     try:
                         if step==2 and p.get('participants'):attachments=[(friendly_filename(p,'Participantes_confirmados'),xlsx_template('Participantes',p,state,period=p['participants']['period'],filled=True))]
@@ -3545,7 +3592,7 @@ elif __name__ == "__main__":
 
     def journey145(p,embedded=False):
         done=len(p['done']);chunks=[]
-        names=('Cierre','Habilitar lotes','Participantes','Asistencia','Cálculo','Validar cálculo','Consolidar','Aprobar','Registrar pago')
+        names=('Cierre','Habilitar lotes','Participantes','Asistencia','Cálculo','Validar bono','Consolidar','Aprobar','Registrar pago')
         for i,name in enumerate(names):
             original,label=activity_status145(p,i)
             css='done' if original=='done' else 'closed' if original=='closed' else 'waiting' if original=='locked' else 'running'
