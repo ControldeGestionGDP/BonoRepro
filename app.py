@@ -1,4 +1,4 @@
-"""BonoRepro V1.5.0 | gestión por lote, aprobaciones y avisos corporativos.
+"""BonoRepro V1.5.1 | gestión por lote, aprobaciones y avisos corporativos.
 El diario es la única fuente de verdad. No se modifica ni borra el historial.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='1.5.0'
+VERSION144='1.5.1'
 
 def diagnostic144(exc):
     import traceback
@@ -2167,6 +2167,28 @@ elif __name__ == "__main__":
     }
     @media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important;animation:none!important}}
 
+
+    /* V1.5.1: keep the support/account section at the bottom on tall screens.
+       Flexible layout (never fixed positioning) preserves native scrolling
+       when the account expands or the viewport is short. */
+    [data-testid="stSidebarContent"]:has(.st-key-br151_sidebar_help){
+      display:flex!important;flex-direction:column!important;overflow-y:auto!important;
+    }
+    [data-testid="stSidebarContent"]:has(.st-key-br151_sidebar_help) > [data-testid="stSidebarHeader"]{
+      flex:0 0 auto!important;
+    }
+    [data-testid="stSidebarUserContent"]:has(.st-key-br151_sidebar_help),
+    [data-testid="stSidebarUserContent"]:has(.st-key-br151_sidebar_help) > div:has(.st-key-br151_sidebar_help){
+      display:flex!important;flex-direction:column!important;flex:1 0 auto!important;
+    }
+    [data-testid="stSidebarUserContent"] > [data-testid="stVerticalBlock"]:has(.st-key-br151_sidebar_help),
+    [data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"]:has(.st-key-br151_sidebar_help){
+      flex:1 0 auto!important;
+    }
+    [data-testid="stSidebarUserContent"] > [data-testid="stVerticalBlock"] > :is(.st-key-br151_sidebar_help,:has(.st-key-br151_sidebar_help)),
+    [data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] > :is(.st-key-br151_sidebar_help,:has(.st-key-br151_sidebar_help)){
+      margin-top:auto!important;flex:0 0 auto!important;
+    }
     /* V1.5.0 — focused training and compact account rail */
     [data-testid="stSidebar"] .stLinkButton a{
        display:flex!important;justify-content:flex-start!important;align-items:center!important;gap:10px;
@@ -2399,25 +2421,26 @@ elif __name__ == "__main__":
         for p in NAV:
             if st.button(p,icon=':material/'+nav_icons[p]+':',key='nav_'+p,use_container_width=True,type='primary' if st.session_state.rt_nav==p else 'secondary'):
                 st.session_state.rt_nav=p;st.rerun()
-        st.divider()
-        st.caption('AYUDA')
-        st.button('Cerrar guía en vivo' if st.session_state.get('rt_live_manual') else 'Manual en vivo',key='toggle_guide150',icon=':material/help_outline:',on_click=toggle_guide150,use_container_width=True)
-        st.link_button('Ayuda por WhatsApp','https://wa.me/51977321232',icon=':material/chat:',use_container_width=True)
-        with st.expander(u['name'],expanded=False,icon=':material/account_circle:'):
-            st.caption(ROLES[u['role']]+' · '+u['farm'])
-            if u['role']=='admin':
-                if not DEMO:
-                    mode_label=MAIL_MODES146[mail_policy146(state)['mode']]
-                    st.caption('Correos: '+mode_label)
-                    if st.button('Configurar correos',key='sidebar_mail146',use_container_width=True):
-                        st.session_state['tools_view146']='Correos';st.session_state.rt_nav='Más herramientas';st.rerun()
-                if not LOCAL_DEMO:
-                    if PRACTICE:
-                        st.warning('Práctica temporal · sin cambios reales')
-                        st.button('Salir de práctica',key='leave_practice145',on_click=switch_practice145,args=(False,),use_container_width=True,help='Descarta todos los registros temporales.')
-                    else:
-                        st.button('Entrar a modo práctica',key='enter_practice145',on_click=switch_practice145,args=(True,),use_container_width=True,help='Empieza con un registro temporal vacío, sin modificar Google Sheets ni enviar correos.')
-            if not LOCAL_DEMO and st.button('Cerrar sesión',key='br150_logout',use_container_width=True):clear_session();st.rerun()
+        with st.container(key='br151_sidebar_help'):
+            st.divider()
+            st.caption('AYUDA')
+            st.button('Cerrar guía en vivo' if st.session_state.get('rt_live_manual') else 'Manual en vivo',key='toggle_guide150',icon=':material/help_outline:',on_click=toggle_guide150,use_container_width=True)
+            st.link_button('Ayuda por WhatsApp','https://wa.me/51977321232',icon=':material/chat:',use_container_width=True)
+            with st.expander(u['name'],expanded=False,icon=':material/account_circle:'):
+                st.caption(ROLES[u['role']]+' · '+u['farm'])
+                if u['role']=='admin':
+                    if not DEMO:
+                        mode_label=MAIL_MODES146[mail_policy146(state)['mode']]
+                        st.caption('Correos: '+mode_label)
+                        if st.button('Configurar correos',key='sidebar_mail146',use_container_width=True):
+                            st.session_state['tools_view146']='Correos';st.session_state.rt_nav='Más herramientas';st.rerun()
+                    if not LOCAL_DEMO:
+                        if PRACTICE:
+                            st.warning('Práctica temporal · sin cambios reales')
+                            st.button('Salir de práctica',key='leave_practice145',on_click=switch_practice145,args=(False,),use_container_width=True,help='Descarta todos los registros temporales.')
+                        else:
+                            st.button('Entrar a modo práctica',key='enter_practice145',on_click=switch_practice145,args=(True,),use_container_width=True,help='Empieza con un registro temporal vacío, sin modificar Google Sheets ni enviar correos.')
+                if not LOCAL_DEMO and st.button('Cerrar sesión',key='br150_logout',use_container_width=True):clear_session();st.rerun()
 
     st.markdown(f'<div class="context"><span>GRUPO DON POLLO &nbsp; / &nbsp; GERENCIA DE PLANEAMIENTO ESTRATÉGICO</span><span>{"ENTORNO DE PRÁCTICA" if DEMO else ""} {now():%d/%m/%Y}</span></div>',unsafe_allow_html=True)
     if PRACTICE:st.info('Modo práctica: usa solo datos ficticios. No se guarda en Google Sheets, no se envían correos y al salir se descartan los registros.')
