@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='1.9.3'
+VERSION144='1.9.4'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -2151,9 +2151,17 @@ def message14(cfg,n,recipients):
         x=n['executive193'];money=lambda v:f'S/ {v:,.2f}'
         subject=prefix+(n.get('custom_subject') or f"Solicitud de aprobación de bono | {n['farm']} | {period}")
         warning='<p style="color:#A65A16"><b>PRUEBA — No constituye solicitud oficial.</b></p>' if is_test else ''
-        gr=''.join(f'<tr><td style="padding:8px;border-bottom:1px solid #ddd">{h(k)}</td><td align="right" style="padding:8px;border-bottom:1px solid #ddd">{money(v)}</td></tr>' for k,v in sorted(x['groups'].items()))
-        rich=f'<html><body style="font-family:Arial;color:#263B52"><table width="100%" cellpadding="18" cellspacing="0"><tr><td bgcolor="#094780" style="color:white"><small>GRUPO DON POLLO | GERENCIA DE PLANEAMIENTO ESTRATÉGICO</small><h2>Solicitud de aprobación de bono</h2>{h(n["farm"])} · {h(n["type"])} · {h(period)}</td></tr><tr><td>{warning}<p>Estimada Gerencia General:</p><p>El bono cuenta con validación de Producción y conformidad de Control de Gestión. Se solicita su aprobación.</p><table width="100%" cellpadding="14" bgcolor="#F1F5F9"><tr><td>IMPORTE NETO PROPUESTO<h1 style="color:#094780">{money(x["net"])}</h1>{x["count"]} beneficiarios con pago · {x["lots"]} lotes</td></tr></table><h3>Distribución por cargo</h3><table width="100%" cellspacing="0">{gr}</table><p>Conformidad registrada por: {h(n.get("actor"))}</p><p>Se adjunta el resumen ejecutivo y detalle de pago. Pendiente de aprobación gerencial.</p><p>{h(n.get("custom_note") or "") if n.get("custom_note") else ""}</p>{link}<p>Saludos cordiales,<br><b>Gerencia de Planeamiento Estratégico</b></p></td></tr></table></body></html>'
-        body=('PRUEBA — No constituye solicitud oficial.\n' if is_test else '')+f'Solicitud de aprobación de bono | {n["farm"]} | {period}\nImporte neto propuesto: {money(x["net"])}\nBeneficiarios con pago: {x["count"]}\nLotes: {x["lots"]}\nValidación de Producción y conformidad de Control de Gestión registradas.\n'+ '\n'.join(f'{k}: {money(v)}' for k,v in sorted(x['groups'].items()))+'\nSe adjunta resumen ejecutivo. Pendiente de aprobación gerencial.\n'+(n.get('custom_note') or '')+'\n'+url
+        lots=x['lot_summary'];lot_names=', '.join(str(r['code']) for r in lots)
+        stage='Cierre de Levante' if n['type']==TYPES[0] else str(n['type'])
+        share=lambda v:f"{v/x['net']*100:.1f}%" if x['net'] else '0.0%'
+        def cell(v,align='left'):return f'<td align="{align}" style="padding:8px;border-bottom:1px solid #DFE8F2">{h(v)}</td>'
+        def head(labels):return '<tr>'+''.join(f'<th bgcolor="#094780" style="color:white;padding:9px;text-align:left">{h(k)}</th>' for k in labels)+'</tr>'
+        lr=''.join('<tr>'+cell(str(r['genetic'])+' '+str(r['code']))+cell(money(r['base']),'right')+cell(money(r['net']),'right')+cell(share(r['net']),'right')+'</tr>' for r in lots)
+        lr+='<tr bgcolor="#EAF3FC">'+cell('TOTAL')+cell('—')+cell(money(x['net']),'right')+cell(share(x['net']),'right')+'</tr>'
+        gr=''.join('<tr>'+cell(k)+cell(money(v),'right')+cell(share(v),'right')+'</tr>' for k,v in sorted(x['groups'].items(),key=lambda kv:-kv[1]))
+        avg=money(x['net']/x['count'] if x['count'] else 0)
+        rich=f'<html><body style="font-family:Arial;color:#263B52;background:#F1F5F9"><table width="100%" cellpadding="18" cellspacing="0" bgcolor="#FFFFFF" style="max-width:800px;margin:auto"><tr><td bgcolor="#094780" style="color:white"><small>GRUPO DON POLLO | GERENCIA DE PLANEAMIENTO ESTRATÉGICO</small><h2>Solicitud de aprobación de bono</h2>{h(stage)} · {h(n["farm"])} · {h(period)}</td></tr><tr><td bgcolor="#ED701B" height="4" style="padding:0;font-size:1px">&nbsp;</td></tr><tr><td>{warning}<p>Estimada Gerencia General:</p><p>Se solicita la aprobación del bono correspondiente a {h(stage)}, lotes <b>{h(lot_names)}</b>, con validación de Producción y conformidad de Control de Gestión.</p><table width="100%" cellpadding="14" bgcolor="#F1F5F9"><tr><td>IMPORTE NETO PROPUESTO<h1 style="color:#094780">{money(x["net"])}</h1>{x["count"]} beneficiarios con pago · {x["lots"]} lotes · Promedio: {avg}</td></tr></table><h3 style="color:#094780">01. Distribución económica por lote</h3><table width="100%" cellspacing="0">{head(["Lote","Bono base","Importe a pagar","% del total"])}{lr}</table><h3 style="color:#094780">02. Distribución económica por cargo</h3><table width="100%" cellspacing="0">{head(["Cargo","Importe a pagar","% del total"])}{gr}</table><h3 style="color:#094780">03. Validaciones y conformidad</h3><p>Participación y asistencia registradas · Validación de Producción · Conformidad de Control de Gestión.</p><p>Conformidad registrada por: {h(n.get("actor"))}</p><p>Se adjunta el resumen ejecutivo y detalle de pago. Pendiente de aprobación gerencial.</p><p>{h(n.get("custom_note")) if n.get("custom_note") else ""}</p>{link}<p>Saludos cordiales,<br><b>Gerencia de Planeamiento Estratégico</b></p></td></tr></table></body></html>'
+        body=('PRUEBA — No constituye solicitud oficial.\n' if is_test else '')+f'Solicitud de aprobación de bono | {stage} | {n["farm"]} | {period}\nLotes: {lot_names}\nImporte neto propuesto: {money(x["net"])}\nBeneficiarios con pago: {x["count"]}\nDistribución por lote:\n'+'\n'.join(f'{r["genetic"]} {r["code"]}: {money(r["net"])} ({share(r["net"])})' for r in lots)+'\nDistribución por cargo:\n'+'\n'.join(f'{k}: {money(v)}' for k,v in sorted(x['groups'].items()))+'\nValidación de Producción y conformidad de Control de Gestión registradas.\nSe adjunta resumen ejecutivo. Pendiente de aprobación gerencial.\n'+(n.get('custom_note') or '')+'\n'+url
     msg=EmailMessage();msg['Subject']=subject;msg['From']=sender;msg['To']=', '.join(recipients);msg['Message-ID']=f'<bonorepro-{n["id"]}@{sender.split("@")[1]}>';msg.set_content(body,cte='quoted-printable');msg.add_alternative(rich,subtype='html',cte='quoted-printable')
     cc=edited_cc(';'.join(n.get('cc',[])),recipients)
     if cc:msg['Cc']=', '.join(cc)
@@ -2221,17 +2229,35 @@ def executive_package193(state,n,user):
     identity,net=approval_ready14(state,pr,6)
     if pr.get('approvals14',{}).get('6',{}).get('digest')!=identity:raise RuleError('Falta conformidad vigente.')
     calc=calculate13(state,pr,pr['calc13']['records'])
+    # Repartir únicamente el redondeo de presentación por DNI, sin cambiar el motor.
     groups={}; people={}; codes=[r['code'] for r in calc['lots']]
+    if len(set(codes))!=len(codes):raise RuleError('Códigos de lote duplicados en el resumen.')
+    raw={}
     for r in calc['workers']:
-        a=people.setdefault(r['dni'],{'name':r['name'],'roles':set(),'lots':{}});a['roles'].add(r['role']);a['lots'][r['code']]=a['lots'].get(r['code'],0)+r['net']
+        a=people.setdefault(r['dni'],{'name':r['name'],'roles':set(),'lots':{}});a['roles'].add(r['role'])
+        k=(r['dni'],r['code'],r['role']);raw[k]=raw.get(k,Decimal(0))+Decimal(str(r['net']))*100
+    bylot={c:0 for c in codes}; byrole={}
     for r in calc['totals']:
-        a=people[r['dni']];a['net']=r['net'];role=' / '.join(sorted(a['roles']));groups[role]=groups.get(role,0)+r['net']
+        dni=r['dni'];a=people[dni];a['net']=r['net'];target=int(Decimal(str(r['net']))*100)
+        keys=[k for k in raw if k[0]==dni];alloc={k:int(raw[k]) for k in keys}
+        residual=target-sum(alloc.values())
+        if not 0<=residual<=len(keys):raise RuleError('No se pudo conciliar el redondeo por trabajador.')
+        for k in sorted(keys,key=lambda k:(-(raw[k]-alloc[k]),str(k[1]),k[2]))[:residual]:alloc[k]+=1
+        for k,v in alloc.items():
+            c,role=k[1:];bylot[c]+=v;byrole[role]=byrole.get(role,0)+v;a['lots'][c]=cents13(a['lots'].get(c,0)+v/100)
+    groups={k:v/100 for k,v in byrole.items()}
+    lot_summary=[{'code':r['code'],'genetic':r['genetic'],'base':r['base'],'net':bylot[r['code']]/100} for r in calc['lots']]
+    if calc['blocked'] or calc['net']!=net or sum(bylot.values())!=int(Decimal(str(net))*100) or sum(byrole.values())!=sum(bylot.values()):raise RuleError('El resumen ejecutivo no concilia con el importe aprobado.')
     count=sum(a['net']>0 for a in people.values())
     w=Workbook();sh=w.active;sh.title='01 Resumen ejecutivo';sh.append(['Concepto','Resultado']);
     for row in [('Granja',pr['farm']),('Periodo',pr['period']),('Tipo',pr['type']),('Importe propuesto S/',net),('Beneficiarios con pago',count),('Lotes',len(codes)),('Estado','Conforme - pendiente de aprobación gerencial'),('Distribución por cargo','Importe S/')]:sh.append(row)
     for role,value in sorted(groups.items()):sh.append([role,cents13(value)])
-    sh=w.create_sheet('02 Resultados por lote');sh.append(['Lote','Genética','Bono base S/','Importe distribuido S/'])
-    for r in calc['lots']:sh.append([r['code'],r['genetic'],r['base'],cents13(sum(x['net'] for x in calc['workers'] if x['code']==r['code']))])
+    sh.append(['Distribución por lote','Importe S/'])
+    for r in lot_summary:sh.append([str(r['genetic'])+' '+str(r['code']),r['net']])
+    sh.append(['TOTAL POR LOTE',net])
+    sh=w.create_sheet('02 Resultados por lote');sh.append(['Lote','Genética','Bono base S/','Importe distribuido S/','% del total'])
+    for r in lot_summary:sh.append([r['code'],r['genetic'],r['base'],r['net'],r['net']/net*100 if net else 0])
+    sh.append(['TOTAL','','',net,100 if net else 0])
     sh=w.create_sheet('03 Detalle de pago');sh.append(['DNI','Nombre','Cargo bono',*[str(c) for c in codes],'TOTAL S/'])
     for dni,a in sorted(people.items()):sh.append([str(dni),a['name'],' / '.join(sorted(a['roles'])),*[a['lots'].get(c,0) for c in codes],a['net']])
     for sh in w:
@@ -2244,7 +2270,7 @@ def executive_package193(state,n,user):
                 elif isinstance(c.value,(float,int)):c.number_format='#,##0.00' if isinstance(c.value,float) else '0'
     out=BytesIO();w.save(out);blob=out.getvalue()
     if len(blob)>2_000_000:raise RuleError('El Excel supera 2 MB.')
-    return [(friendly_filename(pr,'Resumen_Ejecutivo_Bono'),blob)],{'net':net,'count':count,'lots':len(codes),'groups':groups}
+    return [(friendly_filename(pr,'Resumen_Ejecutivo_Bono'),blob)],{'net':net,'count':count,'lots':len(codes),'groups':groups,'lot_summary':lot_summary}
 
 def dispatch14(svc,cfg,nid,admin_only=False,transport=send14,notice=None):
     if cfg.get('enabled') is not True:raise RuleError('Correo desactivado en Secrets.')
