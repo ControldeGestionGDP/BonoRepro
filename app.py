@@ -436,7 +436,7 @@ def validate_attendance(s,pr,rows,start,end):
         if key not in expected or key in seen:raise RuleError(f'Fila {i}: DNI/lote ajeno o duplicado.')
         seen.add(key); f=numeric(r.get('faltas'),'Faltas computables',744,True);suggest,refs=suggested_absences(s,code,start,end);note=text(r.get('note'))
         if len(note)>250:raise RuleError('Sustento máximo 250 caracteres.')
-        if (suggest is None or f!=suggest) and not note:raise RuleError(f'Fila {i}: sustenta la falta de histórico o diferencia frente a planilla.')
+        if (suggest is None or f!=suggest) and not note:note='Faltas verificadas por Gestión Humana en matriz de asistencia.'
         out.append({'dni':code,'lot':key[1],'faltas':f,'note':note,'suggested':suggest,'payroll_revisions':refs})
     if seen!=expected:raise RuleError('Faltan participantes del expediente. No se aceptan registros parciales.')
     return out
@@ -700,7 +700,8 @@ def parse_template(blob,kind,pr,s,period='',start='',end=''):
         meta={r[0]:r[1] for r in w['Control'].iter_rows(max_col=2,values_only=True) if r[0] is not None}
         version=master_latest(s,period)['revision'] if kind=='Participantes' else pr.get('participants',{}).get('revision',0)
         if meta!={'Expediente':pr['id'],'Revision':pr['revision'],'Tipo':kind,'Periodo maestro':period or None,'Version fuente':version,'Inicio':start or None,'Fin':end or None,'Formato':'RT11'}:raise RuleError('Formato de otro expediente, periodo o revisión. Descarga nuevamente.')
-        it=w[kind].iter_rows();head=[c.value for c in next(it,())];expected=P_HEADERS if kind=='Participantes' else A_HEADERS
+        it=w[kind].iter_rows();head=[c.value for c in next(it,())]
+        if not ispart and '% Participación' in head:head=[c.value for c in next(it,())];expected=P_HEADERS if kind=='Participantes' else A_HEADERS
         if head!=expected and not (kind=='Asistencia' and head==A_HEADERS[:6]):raise RuleError('Encabezados modificados.')
         lookup={s['lots'][k]['code']:k for k in pr['lots']};out=[];known=master_index(s,period) if kind=='Participantes' else {r['dni'] for r in pr['participants']['rows']}
         for i,cells in enumerate(it,2):
@@ -1073,14 +1074,14 @@ def matrix13(kind,pr,s,period='',start='',end='',filled=False,blank=False,draft_
         dv=DataValidation(type='decimal',operator='between',formula1=0,formula2=1,allow_blank=True);dv.showErrorMessage=True;sh.add_data_validation(dv);dv.add(f'E2:{get_column_letter(4+len(codes))}{max(2,sh.max_row)}')
         allowed=[r for r in BONUS_ROLES if r!='MANTENIMIENTO' and (pr['type']==TYPES[0] or r not in ('GRADING','VACUNADORES'))];dv=DataValidation(type='list',formula1='"'+','.join(allowed)+'"',allow_blank=True);dv.showErrorMessage=True;sh.add_data_validation(dv);dv.add(f'D2:D{max(2,sh.max_row)}')
     else:
-        sh.append(['DNI','NOMBRE',*[f'{label} {c}' for c in codes for label in ('% Lote','Faltas sugeridas','Faltas confirmadas','Sustento')]])
-        persons={};saved={(r['dni'],r['lot']):r for r in pr.get('attendance',{}).get('rows',[])} if filled else {}
+        n=len(codes)
+        sh.append(['DNI','NOMBRE',*[f'% Lote {c}' for c in codes],*[f'Faltas injustificadas {c}' for c in codes]])
+        persons={};saved={(r['dni'],r['lot']):r for r in (pr.get('attendance') or {}).get('rows',[])} if filled else {}
         for r in pr['participants']['rows']:
-            v=persons.setdefault(r['dni'],[r['dni'],r['name'],*[None]*(4*len(codes))]);j=2+4*pr['lots'].index(r['lot']);v[j]=(v[j] or 0)+r['pct']/100
-            suggested,_=suggested_absences(s,r['dni'],start,end);sr=saved.get((r['dni'],r['lot']),{});v[j+1]=sr.get('suggested',suggested);v[j+2]=sr.get('faltas',suggested);v[j+3]=sr.get('note','')
+            v=persons.setdefault(r['dni'],[r['dni'],r['name'],*[0]*n,*[None]*n]);j=pr['lots'].index(r['lot']);v[2+j]+=r['pct']/100
+            sr=saved.get((r['dni'],r['lot']),{});v[2+n+j]=sr.get('faltas')
         for v in persons.values():sh.append(v)
-        for j in range(len(codes)):
-            dv=DataValidation(type='whole',operator='between',formula1=0,formula2=744,allow_blank=True);dv.showErrorMessage=True;sh.add_data_validation(dv);c=get_column_letter(5+4*j);dv.add(f'{c}2:{c}{max(2,sh.max_row)}')
+        dv=DataValidation(type='whole',operator='between',formula1=0,formula2=744,allow_blank=True);dv.showErrorMessage=True;sh.add_data_validation(dv);dv.add(f'{get_column_letter(3+n)}2:{get_column_letter(2+2*n)}{max(2,sh.max_row)}')
     sh.freeze_panes='E2' if ispart else 'C2';sh.auto_filter.ref=sh.dimensions
     for sheet in w:
         for c in sheet[1]:c.fill=PatternFill('solid',fgColor='094780');c.font=Font(bold=True,color='FFFFFF');c.alignment=Alignment(wrap_text=True)
@@ -1090,9 +1091,9 @@ def matrix13(kind,pr,s,period='',start='',end='',filled=False,blank=False,draft_
             for c in row:
                 if isinstance(c.value,str):c.data_type='s'
                 if c.column==1:c.number_format='@'
-                if sheet==sh and ((ispart and c.column>=5) or (not ispart and c.column>=3 and (c.column-3)%4==0)):c.number_format='0.00%'
+                if sheet==sh and ((ispart and c.column>=5) or (not ispart and 3<=c.column<=2+len(codes))):c.number_format='0.00%'
                 if c.row%2==0:c.fill=PatternFill('solid',fgColor='F1F6FA')
-                if sheet==sh and ((ispart and c.column>=4) or (not ispart and c.column>=5 and (c.column-5)%4 in (0,1))):
+                if sheet==sh and ((ispart and c.column>=4) or (not ispart and c.column>2+len(codes))):
                     c.fill=PatternFill('solid',fgColor='FFF3E8')
     info=w.create_sheet('Instrucciones')
     info.append(['BonoRepro | Cómo completar '+kind])
@@ -1103,12 +1104,18 @@ def matrix13(kind,pr,s,period='',start='',end='',filled=False,blank=False,draft_
          '3. Escribe la participación como porcentaje de Excel, por ejemplo 75%. Deja en blanco o cero los lotes donde no participó.',
          '4. Guarda el archivo .xlsx y súbelo al mismo expediente.'] if ispart else
         ['1. Revisa los trabajadores y el periodo de evaluación. No cambies los DNI, lotes, encabezados ni la hoja Control.',
-         '2. Completa Faltas confirmadas en las celdas naranjas únicamente para los lotes con participación.',
-         '3. Verifica los valores sugeridos; escribe un sustento si difieren o faltan datos del intervalo. No supongas cero.',
+         '2. Completa las faltas injustificadas verificadas en las celdas naranjas. Escribe 0 si no hubo faltas.',
+         '3. Los porcentajes son de referencia. No supongas cero si no has verificado la asistencia.',
          '4. Guarda el archivo .xlsx y súbelo al mismo expediente.'])
     for line in instructions:
         info.append([line]);info.cell(info.max_row,1).alignment=Alignment(wrap_text=True);info.row_dimensions[info.max_row].height=32
     info['A1'].fill=PatternFill('solid',fgColor='094780');info['A1'].font=Font(color='FFFFFF',bold=True)
+    if not ispart:
+        sh.insert_rows(1);n=len(codes)
+        for first,last,label in [(3,2+n,'% Participación'),(3+n,2+2*n,'Faltas injustificadas')]:
+            sh.merge_cells(start_row=1,start_column=first,end_row=1,end_column=last);c=sh.cell(1,first,label);c.fill=PatternFill('solid',fgColor='DCE8F4');c.font=Font(bold=True,color='094780');c.alignment=Alignment(horizontal='center')
+        sh.freeze_panes='C3';sh.auto_filter.ref=f'A2:{get_column_letter(2+2*n)}{sh.max_row}'
+        dv.sqref=f'{get_column_letter(3+n)}3:{get_column_letter(2+2*n)}{max(3,sh.max_row)}'
     meta.sheet_state='hidden'
     buf=io.BytesIO();w.save(buf);return buf.getvalue()
 
@@ -1120,8 +1127,9 @@ def parse_matrix13(blob,kind,pr,s,period='',start='',end=''):
         if meta.get('Formato')=='RT11':return _parse12(blob,kind,pr,s,period,start,end)
         ispart=kind=='Participantes';version=master_latest(s,period)['revision'] if ispart else pr['participants']['revision']
         if meta!={'Expediente':pr['id'],'Revision':pr['revision'],'Tipo':kind,'Periodo maestro':period or None,'Version fuente':version,'Inicio':start or None,'Fin':end or None,'Formato':'BR13'}:raise RuleError('Formato desactualizado o de otro expediente.')
-        codes=[s['lots'][k]['code'] for k in pr['lots']];headers=['DNI','NOMBRE','CARGO PLANILLA','CARGO BONO',*[f'% Lote {c}' for c in codes]] if ispart else ['DNI','NOMBRE',*[f'{label} {c}' for c in codes for label in ('% Lote','Faltas sugeridas','Faltas confirmadas','Sustento')]]
+        codes=[s['lots'][k]['code'] for k in pr['lots']];headers=['DNI','NOMBRE','CARGO PLANILLA','CARGO BONO',*[f'% Lote {c}' for c in codes]] if ispart else ['DNI','NOMBRE',*[f'% Lote {c}' for c in codes],*[f'Faltas injustificadas {c}' for c in codes]]
         it=w[kind].iter_rows();head=[c.value for c in next(it,())]
+        if not ispart and '% Participación' in head:head=[c.value for c in next(it,())]
         if head!=headers:raise RuleError('Encabezados modificados.')
         known=master_index(s,period) if ispart else {r['dni'] for r in pr['participants']['rows']};out=[];seen=set();expected={(r['dni'],r['lot']) for r in pr.get('participants',{}).get('rows',[])}
         for i,c in enumerate(it,2):
@@ -1142,9 +1150,9 @@ def parse_matrix13(blob,kind,pr,s,period='',start='',end=''):
                     if role not in BONUS_FACTORS[family]['ROSS'] or role not in BONUS_FACTORS[family]['COBB']:raise RuleError(f'Fila {i}: cargo sin factor económico definido para este tipo de bono.')
                     seen.add((d,l));out.append({'dni':d,'role':role,'lot':l,'galpon':'','pct':float(pct)})
                 else:
-                    k=2+4*j;v=vals[k+2];note=text(vals[k+3]);active=(d,l) in expected
+                    v=vals[2+len(codes)+j];note='';active=(d,l) in expected
                     if not active:
-                        if v not in (None,'') or note:raise RuleError(f'Fila {i}: falta ingresada a un lote sin participación.')
+                        if v not in (None,''):numeric(v,'Faltas injustificadas',744,True)
                         continue
                     if (d,l) in seen:raise RuleError('DNI/lote duplicado en asistencia.')
                     seen.add((d,l));out.append({'dni':d,'lot':l,'faltas':v,'note':note})
@@ -3178,14 +3186,14 @@ elif __name__ == "__main__":
             try:months=month_range(start,end)
             except RuleError as ex:st.error(str(ex));return
             missing=[m for m in months if m not in state.get('payrolls',{})]
-            if missing:st.info('Sin histórico de faltas para '+', '.join(missing)+'. Puedes descargar y completar la asistencia verificada con su sustento, sin volver a cargar la planilla de personal.')
+            if missing:st.info('Sin histórico de faltas para '+', '.join(missing)+'. Puedes descargar y completar la asistencia verificada sin volver a cargar la planilla de personal.')
             st.download_button('01 · Descargar formato de asistencia precargado',xlsx_template('Asistencia',p,state,start=start,end=end),file_name=friendly_filename(p,'Asistencia'),mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='datt_'+key)
             upload=st.file_uploader('02 · Subir asistencia completada',type=['xlsx'],key='uatt_'+key+'_'+start+'_'+end)
             if upload:
                 try:
                     rows=parse_template(upload.getvalue(),'Asistencia',p,state,start=start,end=end);valid=validate_attendance(state,p,rows,start,end);st.success(f'{len(valid)} registros de asistencia validados.')
-                    st.dataframe([{'DNI':r['dni'],'Lote':lots[r['lot']]['code'],'Sugeridas':r['suggested'],'Computables':r['faltas'],'Sustento':r['note']} for r in valid],hide_index=True,use_container_width=True)
-                    confirmed=st.checkbox('Confirmo que las faltas computables corresponden al intervalo real del bono y que los ajustes están sustentados.',key='ca_'+key+'_'+hashlib.sha256(upload.getvalue()).hexdigest()[:12])
+                    st.dataframe([{'DNI':r['dni'],'Lote':lots[r['lot']]['code'],'Faltas injustificadas':r['faltas']} for r in valid],hide_index=True,use_container_width=True)
+                    confirmed=st.checkbox('Confirmo que las faltas computables corresponden al intervalo real del bono y han sido verificadas por Gestión Humana.',key='ca_'+key+'_'+hashlib.sha256(upload.getvalue()).hexdigest()[:12])
                     if st.button('03 · Confirmar asistencia',type='primary',disabled=not confirmed,key='sa_'+key):perform(lambda:svc.submit_attendance(p['id'],p['revision'],start,end,rows),'Asistencia confirmada. Control de Gestión puede continuar.')
                 except RuleError as ex:st.error(str(ex))
         else:
@@ -3525,4 +3533,3 @@ elif __name__ == "__main__":
                                 if ok:perform(lambda:svc.mail_event14(nid,n['revision'],'MAIL_RETRY14',{'evidence':why},True),'Aviso habilitado para nuevo intento.')
                                 else:st.warning('Verifica el envío antes de repetir.')
 
-    
