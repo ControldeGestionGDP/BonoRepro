@@ -1809,6 +1809,39 @@ def checked_process(s,pid,expected,step,user):
 
 def apply(s,e):
     kind=e['event_type']; payload=json.loads(e['payload_json']); pid=e['entity_id'];pr=s['processes'].get(pid)
+    if kind=='RESTORE_STAGE_DATA':
+        import copy
+        step=len(pr['done']) if pr else -1
+        saved=(pr or {}).get('reopen_backup',{}).get(str(step))
+        if not pr or pr['status']!='En gestión' or pr.get('pending_close') or not saved or not pr.get('observation') or pr['observation']['step']!=step or payload.get('source')!=saved['source'] or e['revision']!=pr['revision']+1 or e['farm']!=pr['farm'] or e['role'] not in ('admin',STEPS[step][2]) or not e['actor']:
+            raise RuleError('Recuperación no autorizada o desactualizada.')
+        for k,v in saved['data'].items():
+            if k in ('lot_refs15','approvals14'):pr.setdefault(k,{}).update(copy.deepcopy(v))
+            else:pr[k]=copy.deepcopy(v)
+        record=copy.deepcopy(saved['record']);pr['done'].append(record)
+        if step==8:pr['status']='Pagado registrado'
+        for n in s.get('notices14',{}).values():
+            if n['pid']==pid and n['state']=='Pendiente':n['state']='Cancelado';n['revision']+=1
+        notice14(s,{**e,'event_type':'COMPLETE'},{'step':step})
+        n=s['notices14'][e['event_id']];n.update(completed146=len(pr['done']),process_status146=pr['status'],next_role146=STEPS[step+1][2] if step<8 else 'coordinador_cg',delivery146=snapshot_delivery146(mail_policy146(s)))
+        pr['done'].pop();pr['status']='En gestión';pr['revision']=e['revision'];pr['observation']=None
+        pr['pending_close']={'record':record,'notice':e['event_id']};pr['reopen_backup'].pop(str(step),None)
+        return
+    if kind=='REOPEN' and pr and not pr.get('pending_close'):
+        import copy
+        step=payload.get('step'); backup=None
+        if type(step) is int and 0<=step<len(pr['done']):
+            data={}
+            for k in {2:('participants',),3:('attendance',),4:('calculation','calc13')}.get(step,()):
+                if k in pr:data[k]=copy.deepcopy(pr[k])
+            for k in ('lot_refs15','approvals14'):
+                if str(step) in pr.get(k,{}):data[k]={str(step):copy.deepcopy(pr[k][str(step)])}
+            if step not in (2,3,4) or data:backup={'source':e['event_id'],'record':copy.deepcopy(pr['done'][step]),'data':data}
+        _apply_close_prev(s,e)
+        if backup:pr['reopen_backup']={str(step):backup}
+        else:pr.pop('reopen_backup',None)
+        return
+
     if kind=='STAGE_CLOSE':
         pending=(pr or {}).get('pending_close');n=s.get('notices14',{}).get((pending or {}).get('notice'))
         if not pending or not n or n['state']!='Aceptado' or e['revision']!=pr['revision']+1 or e['farm']!=pr['farm'] or e['role'] not in ('admin',STEPS[len(pr['done'])][2]) or payload.get('notice')!=pending['notice']:raise RuleError('Cierre no autorizado o correo no aceptado.')
@@ -1820,6 +1853,7 @@ def apply(s,e):
             if len(raw)>2_000_000 or not dec.eof:raise RuleError('Registro comprimido inválido.')
             payload=json.loads(raw)
         _apply_close_prev(s,e)
+        pr=s['processes'][pid];pr.pop('reopen_backup',None)
         if payload.get('requires_close'):
             pr=s['processes'][pid];record=pr['done'].pop();pr['status']='En gestión';pr['pending_close']={'record':record,'notice':e['event_id']}
         return
@@ -1828,6 +1862,15 @@ def apply(s,e):
 
 _Service_close_prev=Service
 class Service(_Service_close_prev):
+    def restore_stage_data(self,pid,expected):
+        def build(s):
+            pr=s['processes'].get(pid)
+            if not pr or pr['revision']!=expected or pr['status']!='En gestión':raise RuleError('Expediente desactualizado.')
+            step=len(pr['done']);saved=pr.get('reopen_backup',{}).get(str(step))
+            if not saved or pr.get('pending_close'):raise RuleError('No existe una etapa recuperable.')
+            allow(self.user,pr['farm'],STEPS[step][2])
+            return event('RESTORE_STAGE_DATA',pid,expected+1,self.user,pr['farm'],{'source':saved['source']})
+        return self.store.commit(build)
     def close_stage(self,pid,expected):
         def build(s):
             pr=s['processes'].get(pid)
@@ -3279,6 +3322,13 @@ elif __name__ == "__main__":
                                 st.info('Información guardada · pendiente de notificación y cierre.')
                             else:payroll_context148(p,i)
                             if can_do and not p.get('pending_close'):
+                                saved=p.get('reopen_backup',{}).get(str(i))
+                                if saved and p.get('observation'):
+                                    st.info('Existe información guardada antes de devolver esta etapa. Puedes recuperarla sin volver a registrar los datos.')
+                                    if i==2 and saved['data'].get('participants'):
+                                        old=saved['data']['participants']['rows'];st.caption(f'{len({r["dni"] for r in old})} trabajadores · {len(old)} asignaciones recuperables')
+                                    if st.button('Recuperar información y continuar con el correo',type='primary',key='restore_'+pid+str(p['revision'])):
+                                        perform(lambda:svc.restore_stage_data(pid,p['revision']),'Información recuperada. Envía el correo y cierra la etapa.')
                                 if i in (0,1):lot_stage_ui15(p,i)
                                 elif i in (2,3,4):structured_step(p,i)
                                 elif not personal_enabled():
