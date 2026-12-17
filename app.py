@@ -1,4 +1,4 @@
-"""BonoRepro V1.6.0 | gestión por lote, aprobaciones y avisos corporativos.
+"""BonoRepro V1.7.0 | gestión por lote, aprobaciones y avisos corporativos.
 El diario es la única fuente de verdad. No se modifica ni borra el historial.
 """
 from __future__ import annotations
@@ -16,7 +16,7 @@ STEPS=(
  (14,'Enviar lotes para bonos','asistente_cg','Referencia de lotes habilitados y comunicación.'),
  (15,'Registrar participantes y % de participación','supervisor','Descargar, completar y confirmar participantes desde la planilla mensual.'),
  (17,'Registrar asistencia del personal','gh','Descargar la asistencia precargada, verificar faltas y confirmar.'),
- (18,'Enviar herramienta','asistente_cg','Registra el cálculo conciliado y la referencia de revisión de criterios.'),
+ (18,'Enviar herramienta','asistente_cg','Calcula el bono desde sus indicadores y registra el sustento de revisión.'),
  (18,'Validar herramienta','jefe_prod','Verifica la herramienta de cálculo y registra tu conformidad u observación.'),
  (19,'Validar y consolidar herramientas','coordinador_cg','Valida el cálculo conciliado y registra conformidad de Control de Gestión.'),
  (20,'Aprobar pago del incentivo','gg','Aprueba la propuesta conciliada y las validaciones precedentes.'),
@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='1.6.0'
+VERSION144='1.7.0'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -938,6 +938,162 @@ def source13(blob,typ,codes):
         return {'params':params,'candidates':result,'payments':paycols,'digest':hashlib.sha256(blob).hexdigest(),'sheet':sheet}
     finally:w.close()
 
+RT17='BR-MOTOR-PRODUCTIVO-1'
+def params17(typ):
+    return {'K3':81,'L3':81} if typ==TYPES[0] else dict(zip(PROD_PARAMS,[41,85.9,85.9,840,1,55,146.4,149.8,840,1]))
+
+def input_fields17(typ):
+    # Only source variables, never the amounts / ratios that BonoRepro calculates.
+    if typ==TYPES[0]:return (8,12,13,14,15,16,18,19,23,26,27,39,44)
+    if typ==TYPES[1]:return (15,21,24,26,27,31,56)
+    return (15,21,24,26,27,31,56,20,33,35,36,40,51,58)
+
+def label17(typ,r):
+    labels={24:'Primera etapa · edad en semanas (corte de 41)',31:'Primera etapa · huevos bomba (%) — ej. 0.20',33:'Segunda etapa · edad en semanas (máx. 60)',35:'Segunda etapa · huevos acumulados al corte operativo de 55 semanas',40:'Segunda etapa · huevos bomba (%) — ej. 0.20',51:'Base primera etapa ya pagada (S/ por lote, no total de personas)',39:'Bonos previos recibidos (S/ base levante)',56:'Estado del primer bono',58:'Estado del segundo bono',44:'Estado del bono'}
+    if typ==TYPES[0]:return labels[39] if r==39 else labels[44] if r==44 else LEV_FIELDS144[r]
+    return labels.get(r,PROD_FIELDS144[r])
+
+def native17(typ,x,p):
+    if p!=params17(typ):raise RuleError('Perfil de criterios no reconocido. No se permiten cambios automáticos.')
+    for r in input_fields17(typ):
+        if x.get(str(r)) is None or str(x[str(r)]).strip()=='':raise RuleError('Completa '+label17(typ,r)+'. Si corresponde cero, ingresa 0.')
+    x=dict(x)
+    if typ==TYPES[0]:
+        return levante13(x,p)
+    # Las fórmulas fuente limitan la edad de evaluación a 41 y 60 semanas.
+    x['24']=min(nonneg13(x['24'],'Edad primera etapa'),Decimal(str(p['J5'])))
+    if typ==TYPES[2]:
+        x['33']=min(nonneg13(x['33'],'Edad segunda etapa'),Decimal(60))
+        if norm(x['20']) not in ('CERRADO','ABIERTO','ACTIVO','ACTIVOS','EN PRODUCCION'):raise RuleError('Estado de lote: indica CERRADO o ACTIVO.')
+        if norm(x['56']) in ('NO APLICA','NO APLICA PAGO') and nonneg13(x['51'],'Base pagada')!=0:raise RuleError('Primera etapa no aplicable: la base pagada debe ser 0.')
+        if norm(x['56'])=='NO APLICA PAGO':x['56']='NO APLICA'
+    return prod13(x,p,1 if typ==TYPES[1] else 2)
+
+def prior_inputs17(pr,state,lot):
+    """Only reuse a completed first stage from the same lot; never assume past payments."""
+    if pr['type']!=TYPES[2]:return {}
+    candidates=[old for old in state.get('processes',{}).values() if old.get('type')==TYPES[1] and old.get('status')=='Pagado registrado' and lot in old.get('lots',[]) and old.get('calc13')]
+    if len(candidates)!=1:return {}
+    old=candidates[0]
+    records=[r for r in old['calc13']['records'] if r['lot']==lot]
+    if len(records)!=1:return {}
+    r=records[0];x=r['values']
+    # Base by lot, not net aggregate across the employees. It remains editable
+    # because the actual payroll payment is confirmed outside the application.
+    try:
+        c=prod13(x,r['params'],1)
+        if c['base']<0:return {}
+    except (RuleError,KeyError,TypeError,ValueError):return {}
+    return {**{str(k):x.get(str(k)) for k in (24,26,27,31)},'51':c['base'],'56':'PAGADO'}
+
+def productive_template17(pr,state):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font,PatternFill,Alignment
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.datavalidation import DataValidation
+    w=Workbook();sh=w.active;sh.title='Herramienta productiva';meta=w.create_sheet('Control');guide=w.create_sheet('Instrucciones')
+    typ=pr['type'];lev=typ==TYPES[0];codes=[state['lots'][l]['code'] for l in pr['lots']]
+    for k,v in [('Formato',RT17),('Expediente',pr['id']),('Revision',pr['revision']),('Tipo',typ),*params17(typ).items()]:meta.append([k,v])
+    sh.append(['Indicador a completar','Ref. HC',*codes])
+    for r in input_fields17(typ):
+        vals=[]
+        for l in pr['lots']:
+            lot=state['lots'][l]
+            vals.append(lot['code'] if r==(8 if lev else 15) else lot['genetic'] if r==(12 if lev else 21) and lot['genetic'] in ('ROSS','COBB') else prior_inputs17(pr,state,l).get(str(r)))
+        sh.append([label17(typ,r),str(r),*vals])
+        choices='ROSS,COBB' if r==(12 if lev else 21) else 'CERRADO,ACTIVO' if not lev and r==20 else 'PENDIENTE,PAGADO,NO APLICA' if r in ((44,) if lev else (56,58)) else None
+        if choices:
+            dv=DataValidation(type='list',formula1='"'+choices+'"',allow_blank=False);dv.showErrorMessage=True;sh.add_data_validation(dv);dv.add(f'C{sh.max_row}:{get_column_letter(sh.max_column)}{sh.max_row}')
+    for line in ['Completa únicamente las celdas de entrada. BonoRepro calcula los ratios, criterios, montos y distribución.','Las celdas vacías son datos pendientes, no ceros. Escribe 0 si realmente corresponde.','Uniformidad y huevos bomba en escala original HC: 85 significa 85%; 0.20 significa 0.20%. No uses formato porcentual.','Estados de pago: PENDIENTE para el bono actual. En segunda etapa confirma PAGADO o NO APLICA para el primer bono e ingresa la base previa real.','Producción: estándar operativo de 41/55 semanas; la fórmula de elegibilidad usa tope de edad de 60. No cambiar criterios sin aprobación.','Participantes, cargos, porcentajes y faltas se recuperan del expediente. No se vuelven a cargar en esta plantilla.','Segunda etapa: si existe un primer bono guardado como pagado para el mismo lote, sus indicadores y base se precargan como referencia editable. Confirma con el pago real.']:
+        guide.append([line])
+    sh.freeze_panes='C2';sh.column_dimensions['A'].width=76;sh.column_dimensions['B'].width=13;guide.column_dimensions['A'].width=115
+    for c in range(3,sh.max_column+1):sh.column_dimensions[get_column_letter(c)].width=20
+    for c in sh[1]:c.fill=PatternFill('solid',fgColor='094780');c.font=Font(color='FFFFFF',bold=True)
+    for row in sh.iter_rows(min_row=2,min_col=3):
+        for c in row:c.fill=PatternFill('solid',fgColor='FFF1E3' if c.value is None else 'EAF2F8')
+    b=io.BytesIO();w.save(b);w.close();return b.getvalue()
+
+def read_productive17(blob,pr,state):
+    from openpyxl import load_workbook
+    from openpyxl.utils import get_column_letter
+    if len(blob)>30_000_000:raise RuleError('Archivo supera 30 MB.')
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        if sum(i.file_size for i in z.infolist())>250_000_000 or any('vbaproject' in i.filename.lower() for i in z.infolist()):raise RuleError('Libro demasiado grande o con macros.')
+    w=load_workbook(io.BytesIO(blob),read_only=True,data_only=False,keep_links=False)
+    try:
+        if 'Herramienta productiva' not in w.sheetnames:return None
+        meta=dict(w['Control'].iter_rows(min_col=1,max_col=2,values_only=True))
+        if meta.get('Formato')=='BR-PROD-1':return read_productive_template(blob,pr,state)
+        typ=pr['type'];params=params17(typ)
+        if (meta.get('Formato'),meta.get('Expediente'),meta.get('Revision'),meta.get('Tipo'))!=(RT17,pr['id'],pr['revision'],typ):raise RuleError('Plantilla de otro expediente, etapa o revisión. Descarga nuevamente.')
+        if any(dec13(meta.get(k))!=Decimal(str(v)) for k,v in params.items()):raise RuleError('Parámetros modificados.')
+        sh=w['Herramienta productiva'];codes=[state['lots'][l]['code'] for l in pr['lots']]
+        keys=[str(r) for r in input_fields17(typ)]
+        rows=list(sh.iter_rows(max_row=len(keys)+1,max_col=len(codes)+2))
+        if [c.value for c in rows[0][2:]]!=codes or [str(r[1].value) for r in rows[1:]]!=keys:raise RuleError('Lotes o estructura modificados.')
+        candidates={}
+        for j,code in enumerate(codes,2):
+            x={}
+            for key,row in zip(keys,rows[1:]):
+                c=row[j]
+                if c.data_type in ('f','e'):raise RuleError('Lote '+code+': ingresa valores, no fórmulas, en '+label17(typ,int(key)))
+                if int(key) in ((14,23) if typ==TYPES[0] else (31,40)) and '%' in getattr(c,'number_format',''):raise RuleError('Lote '+code+': usa número en escala 0 a 100, sin formato porcentual.')
+                x[key]=scalar13(c.value)
+            candidates[code]=[{'column':get_column_letter(j+1),'values':x,'formulas':{}}]
+        return {'params':params,'candidates':candidates,'payments':{},'digest':hashlib.sha256(blob).hexdigest(),'sheet':'Herramienta productiva BonoRepro'}
+    finally:w.close()
+
+def productive_template(pr, state):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    w=Workbook(); sh=w.active; sh.title='Herramienta productiva'; meta=w.create_sheet('Control'); guide=w.create_sheet('Instrucciones')
+    lev=pr['type']==TYPES[0]; stage=1 if pr['type']==TYPES[1] else 2
+    params={'K3':81,'L3':81} if lev else dict(zip(PROD_PARAMS,[41,85.9,85.9,840,1,55,146.4,149.8,840,1]))
+    for k,v in [('Formato','BR-PROD-1'),('Expediente',pr['id']),('Revision',pr['revision']),('Tipo',pr['type']),*params.items()]:meta.append([k,v])
+    sh.append(['Campo','Referencia HC',*[state['lots'][l]['code'] for l in pr['lots']]])
+    codekey=8 if lev else 15; genkey=12 if lev else 21
+    for r,label in fields144(pr['type']).items():
+        sh.append([label,str(r),*[state['lots'][l]['code'] if r==codekey else state['lots'][l]['genetic'] if r==genkey else None for l in pr['lots']]])
+    for k,label in [('pay_base','Base de hoja 4_Pago'),('pay_first','Estado primer pago / levante'),('pay_second','Estado segundo pago'),('pay_total','Total original hoja 4_Pago')]:sh.append([label,k])
+    guide.append(['Completar con valores verificados del Excel HC original. No es un libro HC con fórmulas.'])
+    guide.append(['Copiar resultados de referencia de forma independiente; no usar resultados de BonoRepro como referencia.'])
+    guide.append(['Uniformidad y huevos bomba: escala original HC (ej. 85, no 0.85). Ratios y desviaciones: decimal (ej. 0.96).'])
+    guide.append(['No asumir pagos previos cero. Confirmar estados y criterios vigentes.'])
+    guide.append(['Los datos de participantes y asistencia ya se encuentran en el expediente.'])
+    sh.freeze_panes='C2'; sh.column_dimensions['A'].width=55; sh.column_dimensions['B'].width=20
+    for c in range(3,sh.max_column+1):sh.column_dimensions[get_column_letter(c)].width=20
+    for cell in sh[1]:cell.fill=PatternFill('solid',fgColor='094780');cell.font=Font(color='FFFFFF',bold=True)
+    for row in sh.iter_rows(min_row=2,min_col=3):
+        for cell in row:cell.fill=PatternFill('solid',fgColor='FFF1E3' if cell.value is None else 'EAF2F8')
+    guide.column_dimensions['A'].width=115
+    b=io.BytesIO();w.save(b);return b.getvalue()
+
+def read_productive_template(blob,pr,state):
+    from openpyxl import load_workbook
+    if len(blob)>30_000_000:raise RuleError('Archivo supera 30 MB.')
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        if sum(i.file_size for i in z.infolist())>250_000_000:raise RuleError('Libro demasiado grande.')
+    w=load_workbook(io.BytesIO(blob),read_only=True,data_only=True,keep_links=False)
+    try:
+        if 'Herramienta productiva' not in w.sheetnames:return None
+        meta=dict(w['Control'].iter_rows(min_col=1,max_col=2,values_only=True))
+        if (meta.get('Formato'),meta.get('Expediente'),meta.get('Revision'),meta.get('Tipo'))!=('BR-PROD-1',pr['id'],pr['revision'],pr['type']):raise RuleError('Formato de otro expediente o revisión. Descarga nuevamente.')
+        lev=pr['type']==TYPES[0];params={'K3':81,'L3':81} if lev else dict(zip(PROD_PARAMS,[41,85.9,85.9,840,1,55,146.4,149.8,840,1]))
+        if any(dec13(meta.get(k))!=Decimal(str(v)) for k,v in params.items()):raise RuleError('Parámetros modificados.')
+        sh=w['Herramienta productiva']; rows=list(sh.iter_rows(max_row=len(fields144(pr['type']))+5,max_col=len(pr['lots'])+2,values_only=True)); codes=[state['lots'][l]['code'] for l in pr['lots']]
+        if list(rows[0][2:])!=codes:raise RuleError('Lotes modificados.')
+        keys=[str(r) for r in fields144(pr['type'])]+['pay_base','pay_first','pay_second','pay_total']
+        if [str(r[1]) for r in rows[1:]]!=keys:raise RuleError('Filas de la plantilla modificadas.')
+        candidates={};payments={}
+        from openpyxl.utils import get_column_letter
+        for j,code in enumerate(codes,2):
+            x={str(r[1]):scalar13(r[j]) for r in rows[1:]}; col=get_column_letter(j+1)
+            candidates[code]=[{'column':col,'values':{str(r):x[str(r)] for r in fields144(pr['type'])},'formulas':{}}]
+            payments[code]=[{'column':col,'genetic':x['12' if lev else '21'],'base':x['pay_base'],'first':x['pay_first'],'second':x['pay_second'],'total_excel':x['pay_total']}]
+        return {'params':params,'candidates':candidates,'payments':payments,'digest':hashlib.sha256(blob).hexdigest(),'sheet':'Herramienta productiva · referencias manuales HC'}
+    finally:w.close()
+
 def compare13(typ,x,params):
     # No sustituir faltantes por cero: fila 39 debe contener 0 explícito o el valor pagado.
     lev=typ==TYPES[0];stage=1 if typ==TYPES[1] else 2
@@ -959,12 +1115,22 @@ def calculate13(s,pr,records):
         lot=s['lots'][r['lot']];x=r['values'];typ=pr['type'];lev=typ==TYPES[0];gen=x['12' if lev else '21']
         if gen not in ('ROSS','COBB') or (lot['genetic']!='Por confirmar' and lot['genetic']!=gen):raise RuleError('Genética inconsistente en lote '+lot['code'])
         if normalize_lot(x['8' if lev else '15'])!=lot['code']:raise RuleError('Código de lote no coincide.')
-        calc,diffs=compare13(typ,x,r['params']);status=norm(x['44' if lev else ('56' if typ==TYPES[1] else '58')]);base=calc['base']
+        native=r.get('model')==RT17
+        if native:
+            try:calc=native17(typ,x,r['params'])
+            except (RuleError,KeyError) as ex:raise RuleError('Lote '+lot['code']+': '+str(ex)) from ex
+            diffs=[]
+        else:calc,diffs=compare13(typ,x,r['params'])
+        status=norm(x['44' if lev else ('56' if typ==TYPES[1] else '58')]);base=calc['base']
         if base<0:diffs.append('Saldo negativo')
         if status not in ('PENDIENTE',):diffs.append('Estado de pago: '+status)
-        if calc.get('conflict'):diffs.append('Fila 47: dependencia de primera etapa')
+        if calc.get('conflict') and not native:diffs.append('Fila 47: dependencia de primera etapa')
         payment=r.get('payment')
-        if not payment:diffs.append('Sin columna de pago contrastada')
+        if native:
+            # Los montos históricos no son objetivos; solo se controla el estado si se importó un HC.
+            if payment and (norm(payment['genetic'])!=gen or norm(payment['first' if typ!=TYPES[2] else 'second'])!='PENDIENTE'):diffs.append('Estado o genética de hoja 4_Pago requiere revisión')
+            if payment and typ==TYPES[2] and norm(payment['first']) not in ('PAGADO','NO APLICA','NO APLICA PAGO'):diffs.append('Primera etapa no cerrada en hoja 4_Pago')
+        elif not payment:diffs.append('Sin columna de pago contrastada')
         else:
             try:
                 if payment['genetic']!=gen or abs(dec13(payment['base'])-Decimal(str(base)))>Decimal('.00001'):diffs.append('Monto o genética de hoja 4_Pago no coincide')
@@ -973,7 +1139,7 @@ def calculate13(s,pr,records):
             if typ==TYPES[2] and norm(payment['first']) not in ('PAGADO','NO APLICA','NO APLICA PAGO'):diffs.append('Primera etapa no cerrada en hoja 4_Pago')
         # Una segunda etapa requiere evidencia explícita del pago anterior, no inferirlo de fila 51.
         if typ==TYPES[2] and norm(x['56']) not in ('PAGADO','NO APLICA','NO APLICA PAGO'):diffs.append('Primera etapa sin cierre acreditado')
-        lookup[r['lot']]=(gen,base);lotrows.append({'lot':r['lot'],'code':lot['code'],'genetic':gen,'column':r['column'],'base':base,'status':status,'diffs':diffs,'values':x,'calc':calc,'payment':payment,'source':r.get('source',''),'digest':r.get('digest',''),'formulas':r.get('formulas',{}),'params':r['params']})
+        lookup[r['lot']]=(gen,base);lotrows.append({'lot':r['lot'],'code':lot['code'],'genetic':gen,'column':r['column'],'base':base,'status':status,'diffs':diffs,'values':x,'calc':calc,'payment':payment,'source':r.get('source',''),'digest':r.get('digest',''),'formulas':r.get('formulas',{}),'params':r['params'],'model':RT17 if native else RT13})
     # Una persona por lote: sumar participaciones antiguas por galpón ANTES de aplicar factor.
     parts={}
     for row in pr['participants']['rows']:
@@ -1036,10 +1202,10 @@ class Service(_Service13_prev):
     def submit_calc13(self,pid,expected,records,reference):
         def build(s):
             pr=checked_process(s,pid,expected,4,self.user);calc=calculate13(s,pr,records)
-            if calc['blocked']:raise RuleError('Existen diferencias o estados de pago observados; no se registra la propuesta.')
+            if calc['blocked']:raise RuleError('Existen datos o estados de pago observados; no se registra la propuesta.')
             ref=clean(reference,'Referencia de revisión de criterios y pagos previos',400)
-            data={'version':RT13,'records':records,'net':calc['net'],'reference':ref,'participant_revision':pr['participants']['revision'],'attendance_revision':pr['attendance']['revision']}
-            return checked_event('COMPLETE',pid,expected+1,self.user,pr['farm'],{'step':4,'evidence':'Cálculo conciliado con herramienta operativa: '+ref,'data':data})
+            data={'version':RT13,'motor':RT17 if all(r.get('model')==RT17 for r in records) else RT13,'records':records,'net':calc['net'],'reference':ref,'participant_revision':pr['participants']['revision'],'attendance_revision':pr['attendance']['revision']}
+            return checked_event('COMPLETE',pid,expected+1,self.user,pr['farm'],{'step':4,'evidence':'Cálculo validado con criterios operativos: '+ref,'data':data})
         return self.store.commit(build)
 
 # Formatos matriciales: cada columna es un lote, nunca un galpón.
@@ -1205,7 +1371,7 @@ def export_calc13(pr,calc):
         for gen,roles in genetics.items():
             for role,factor in roles.items():criteria.append(['Factor por cargo · '+family,role,gen,factor,'2_Datos'])
     for n in range(7):criteria.append(['Factor faltas',str(n) if n<6 else '6 o más','Todas',absence_factor(n),'2_Datos · AN4:AO10'])
-    c=w.create_sheet('Control');c.append(['Expediente',pr['id']]);c.append(['Modelo',RT13]);c.append(['Uso','Propuesta de revisión, no autorización de pago']);c.append(['Redondeo','Se mantienen decimales por lote; total por DNI a centavos. Confirmar criterio de planilla.'])
+    c=w.create_sheet('Control');c.append(['Expediente',pr['id']]);c.append(['Modelo',calc['lots'][0].get('model',RT13) if calc['lots'] else RT13]);c.append(['Uso','Propuesta de revisión, no autorización de pago']);c.append(['Redondeo','Se mantienen decimales por lote; total por DNI a centavos. Confirmar criterio de planilla.'])
     for sh in w:
         sh.freeze_panes='C2';sh.auto_filter.ref=sh.dimensions
         for cell in sh[1]:cell.fill=PatternFill('solid',fgColor='094780');cell.font=Font(color='FFFFFF',bold=True)
@@ -2430,7 +2596,7 @@ elif __name__ == "__main__":
         if i==3:
             return [step150('Intervalo de evaluación','Define el mes inicial y final del periodo real de asistencia.','att_start_','att_end_'),step150('Descargar asistencia','La matriz ya incluye participantes y faltas sugeridas. Completa faltas confirmadas y sustento de las diferencias; nunca supongas cero si falta información.','datt_'),step150('Subir asistencia','Guarda y sube el Excel completado. Revisa los registros y corrige cualquier observación.','uatt_'),('Confirmar asistencia','Una vez revisadas las faltas reales y sus sustentos, marca la confirmación y registra la actividad.',fallback150('sa_','uatt_')+','+key150('ca_'))]
         if i==4:
-            return [step150('Excel original de cálculo','Sube el Excel HC de bonos recalculado y guardado para la granja y etapa. Se usa el original para conciliar la fuente y los pagos previos.','calc13_input_'),('Verificar lotes y columnas','Si aparecen varias columnas para un lote, elige la correspondiente. Revisa la propuesta económica; si hay diferencias, corrige el Excel original.',key150('calc13_col_')+','+key150('calc13_pay_')+','+fallback150('calc13_ref_','calc13_input_')),('Registrar propuesta conciliada','Ingresa la referencia, confirma los criterios y pagos anteriores y registra la propuesta solo si la conciliación es válida.',fallback150('calc13_save_','calc13_input_')+','+key150('calc13_ref_')+','+key150('calc13_ok_'))]
+            return [step150('Excel original de cálculo','Descarga la plantilla de indicadores, complétala y súbela. También puedes importar un HC como fuente de datos.','calc13_input_'),('Verificar lotes y columnas','Si aparecen varias columnas para un lote, elige la correspondiente. Revisa los indicadores y la propuesta calculada.',key150('calc13_col_')+','+key150('calc13_pay_')+','+fallback150('calc13_ref_','calc13_input_')),('Registrar propuesta calculada','Ingresa la referencia, confirma los criterios y pagos previos y registra la propuesta si las validaciones son correctas.',fallback150('calc13_save_','calc13_input_')+','+key150('calc13_ref_')+','+key150('calc13_ok_'))]
         name={5:'Validar cálculo',6:'Consolidar bono',7:'Aprobar incentivo',8:'Registrar pago'}[i]
         return [step150('Ver distribución y cálculo','Abre el detalle y verifica los importes conciliados por lote y trabajador.','show_approval146_'),(name,('Registra el sustento del pago ya efectuado fuera de BonoRepro; la aplicación no transfiere dinero.' if i==8 else 'Escribe el sustento de la decisión, marca la confirmación y registra la actividad. Solo confirma si los importes son correctos.'),'[data-testid="stForm"]:has('+key150('br150_approvalref_')+')')]
 
@@ -2971,32 +3137,38 @@ elif __name__ == "__main__":
 
     def view_calc13(p,calc,tag):
         a,b,c=st.columns(3);a.metric('Lotes',len(calc['lots']));b.metric('Trabajadores',len(calc['totals']));c.metric('Propuesta total',f"S/ {calc['net']:,.2f}")
-        st.caption('Importes de revisión · precisión interna por lote; consolidado por DNI a centavos. No autoriza el pago.')
-        st.dataframe([{'Lote':r['code'],'Genética':r['genetic'],'Base S/':r['base'],'Estado Excel':r['status'],'Conciliación':', '.join(r['diffs']) if r['diffs'] else 'Coincide'} for r in calc['lots']],hide_index=True,use_container_width=True)
-        if calc['blocked']:st.error('Hay diferencias o estados observados. No se puede registrar este cálculo como conciliado.')
+        st.caption('Importes calculados · precisión interna por lote; consolidado por DNI a centavos. No autoriza el pago.')
+        st.dataframe([{'Lote':r['code'],'Genética':r['genetic'],'Base S/':r['base'],'Estado de pago':r['status'],'Validación':', '.join(r['diffs']) if r['diffs'] else 'Validado' if r.get('model')==RT17 else 'Coincide'} for r in calc['lots']],hide_index=True,use_container_width=True)
+        if calc['blocked']:st.error('Hay datos o estados observados. Corrige lo indicado por lote antes de registrar.')
+        if any(r.get('model')==RT17 and r['calc'].get('conflict') for r in calc['lots']):st.warning('La fórmula HC de productividad de segunda etapa depende de la elegibilidad de primera etapa (fila 47). La sanidad depende de la segunda. Se conserva esa lógica; revisa ambas condiciones.')
+        with st.expander('Desglose de indicadores y componentes del bono',expanded=True):
+            fields=(31,32,33,34,35,37,42) if p['type']==TYPES[0] else (44,45,46) if p['type']==TYPES[1] else (44,45,46,47,48,49,53,54)
+            st.dataframe([{'Lote':r['code'],**{fields144(p['type'])[k]:cents13(r['calc'][str(k)]) for k in fields}} for r in calc['lots']],hide_index=True,use_container_width=True)
         with st.expander('Distribución por DNI y lote',expanded=False):
             st.dataframe([{'DNI':r['dni'],'Nombre':r['name'],'Lote':r['code'],'Cargo':r['role'],'Participación %':r['pct'],'Factor cargo':r['factor'],'Faltas':r['faltas'],'Factor faltas':r['af'],'Neto S/':cents13(r['net'])} for r in calc['workers']],hide_index=True,use_container_width=True)
         with st.expander('Consolidado por trabajador'):
             st.dataframe([{'DNI':r['dni'],'Nombre':r['name'],'Bruto S/':r['gross'],'Neto S/':r['net']} for r in calc['totals']],hide_index=True,use_container_width=True)
-        with st.expander('Ficha productiva completa · datos originales y fórmulas'):
+        with st.expander('Ficha productiva · indicadores y cálculo'):
             for r in calc['lots']:
                 st.markdown('**Lote '+esc(r['code'])+' · '+esc(r['genetic'])+'**')
-                st.caption('Columna '+r['column']+' · '+str(len(fields144(p['type'])))+' campos productivos y de pago. Los valores vacíos se conservan.')
+                st.caption('Columna '+r['column']+' · datos de entrada y resultados del motor.')
                 st.dataframe([{k:('' if v is None else str(v)) for k,v in f.items()} for f in field_rows144(p['type'],r,r['calc'])],hide_index=True,use_container_width=True)
                 st.dataframe([{'Celda':k,'Parámetro':PARAM_FIELDS144.get(k,k),'Valor':v} for k,v in r.get('params',{}).items()],hide_index=True,use_container_width=True)
                 st.caption('Origen de pago: '+str((r.get('payment') or {}).get('column','—'))+' · Total original: '+str((r.get('payment') or {}).get('total_excel','Sin dato histórico')))
-        st.download_button('Descargar cálculo y conciliación (Excel)',export_calc13(p,calc),file_name=friendly_filename(p,'Revision_calculo'),mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='calc13_export_'+tag,use_container_width=True)
+        st.download_button('Descargar cálculo del bono (Excel)',export_calc13(p,calc),file_name=friendly_filename(p,'Revision_calculo'),mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='calc13_export_'+tag,use_container_width=True)
     def calculation_step13(p,key):
         st.markdown('### 1. Importar herramienta productiva')
-        st.caption('Utiliza el Excel de bonos de la granja y etapa correspondiente. Se leen únicamente los lotes seleccionados y sus variables; no se almacena el archivo original.')
-        st.warning('Perfil de cálculo operativo: 41/55 semanas; la hoja de criterios dice 41/60. Debes confirmar la vigencia de esta herramienta. Si hay diferencias o estados de pago no pendientes, no se registra la propuesta.')
-        up=st.file_uploader('Excel original de cálculo',type=['xlsx'],key='calc13_input_'+key)
+        st.caption('Los lotes, participantes y asistencia ya están registrados. Completa únicamente los indicadores productivos y pagos previos; BonoRepro calcula el bono.')
+        if p['type']!=TYPES[0]:st.info('Perfil HC: producción acumulada a 41/55 semanas; elegibilidad segunda etapa con tope de edad de 60. Confirma la vigencia antes de registrar.')
+        st.download_button('01 · Descargar herramienta productiva precargada',productive_template17(p,state),file_name=friendly_filename(p,'Herramienta_Productiva'),mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='calc13_template_'+key,use_container_width=True)
+        st.caption('No necesitas copiar resultados calculados ni adjuntar el HC original. Si ya tienes un HC, puedes usarlo como fuente de indicadores.')
+        up=st.file_uploader('02 · Subir herramienta completada o Excel HC original',type=['xlsx'],key='calc13_input_'+key)
         if not up:return
         try:
             blob=up.getvalue();digest=hashlib.sha256(blob).hexdigest();cachekey='calc13_source_'+key
             old=st.session_state.get(cachekey)
             if not old or old['digest']!=digest or old.get('source_version')!=VERSION144:
-                old=source13(blob,p['type'],[lots[l]['code'] for l in p['lots']]);old['source_version']=VERSION144;st.session_state[cachekey]=old
+                old=read_productive17(blob,p,state) or source13(blob,p['type'],[lots[l]['code'] for l in p['lots']]);old['source_version']=VERSION144;st.session_state[cachekey]=old
             st.caption(old['sheet']+' · '+up.name)
             st.markdown('### 2. Verificar lotes y columnas')
             records=[]
@@ -3012,7 +3184,7 @@ elif __name__ == "__main__":
                     choicesp={c['column']:c for c in payments};sel=st.selectbox('Lote '+code+' · columna de pago',list(choicesp),index=None,format_func=lambda v:f"{v} · S/ {choicesp[v]['base']} · {choicesp[v]['first']} / {choicesp[v]['second'] or '—'}",key='calc13_pay_'+key+l+digest[:8]);payment=choicesp[sel] if sel else None
                     if not payment:continue
                 elif payments:payment=payments[0];st.caption('Columna de pago: '+payment['column'])
-                records.append({'lot':l,**candidate,'payment':payment,'params':old['params'],'digest':digest,'source':up.name[:150]})
+                records.append({'lot':l,'model':RT17,**candidate,'payment':payment,'params':old['params'],'digest':digest,'source':up.name[:150]})
             if len(records)!=len(p['lots']):return
             calc=calculate13(state,p,records)
             st.markdown('### 3. Revisar propuesta económica')
@@ -3020,14 +3192,14 @@ elif __name__ == "__main__":
             if calc['blocked']:return
             checkkey=hashlib.sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()[:12]
             ref=st.text_area('Referencia de revisión de criterios y pagos previos',max_chars=400,key='calc13_ref_'+key+checkkey,placeholder='Documento / versión / responsable que confirmó los criterios y los pagos anteriores')
-            ok=st.checkbox('Confirmo que este Excel corresponde a la granja y etapa, que se recalculó y guardó, que sus criterios están vigentes y que los lotes no tienen pagos duplicados.',key='calc13_ok_'+key+checkkey)
-            if st.button('Registrar propuesta conciliada',type='primary',use_container_width=True,disabled=not ok or not ref.strip(),key='calc13_save_'+key):perform(lambda:svc.submit_calc13(p['id'],p['revision'],records,ref),'Propuesta registrada. Producción puede continuar con la revisión.')
-        except (RuleError,KeyError,TypeError,ValueError) as ex:st.error('No se pudo conciliar: '+str(ex))
+            ok=st.checkbox('Confirmo que los indicadores corresponden al lote y corte, los criterios operativos están vigentes y los pagos anteriores fueron verificados (sin duplicidad).',key='calc13_ok_'+key+checkkey)
+            if st.button('Registrar propuesta calculada',type='primary',use_container_width=True,disabled=not ok or not ref.strip(),key='calc13_save_'+key):perform(lambda:svc.submit_calc13(p['id'],p['revision'],records,ref),'Propuesta registrada. Producción puede continuar con la revisión.')
+        except (RuleError,KeyError,TypeError,ValueError,zipfile.BadZipFile) as ex:st.error('No se pudo calcular: '+str(ex))
 
     def calculation_summary(p):
         if not personal_enabled() or u['role'] not in ('admin','gh','asistente_cg','coordinador_cg','jefe_prod','gg'):return
         if p.get('calc13'):
-            st.caption('Referencia de revisión: '+p['calc13']['reference']);view_calc13(p,calculate13(state,p,p['calc13']['records']),'saved_'+p['id']);return
+            st.caption('Referencia de revisión: '+p['calc13']['reference']+' · Modelo: '+p['calc13'].get('motor',RT13));view_calc13(p,calculate13(state,p,p['calc13']['records']),'saved_'+p['id']);return
         if not p.get('calculation'): return
         st.warning('Registro histórico RT12: simulación no conciliada. No utilizar para pagos.')
         cdata=p['calculation']
