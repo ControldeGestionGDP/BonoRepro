@@ -1,4 +1,4 @@
-"""BonoRepro V1.9.1 | gestión por lote, aprobaciones y avisos corporativos.
+"""BonoRepro V1.9.2 | gestión por lote, aprobaciones y avisos corporativos.
 El diario es la única fuente de verdad. No se modifica ni borra el historial.
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ STEPS=(
  (17,'Registrar asistencia del personal','gh','Descargar la asistencia precargada, verificar faltas y confirmar.'),
  (18,'Cálculo del bono','asistente_cg','Calcula el bono desde sus indicadores y registra el sustento de revisión.'),
  (18,'Validar bono','jefe_prod','Verifica la herramienta de cálculo y registra tu conformidad u observación.'),
- (19,'Validar y consolidar herramientas','coordinador_cg','Valida el cálculo conciliado y registra conformidad de Control de Gestión.'),
+ (19,'Dar conformidad al bono','coordinador_cg','Revisa los importes y criterios económicos del bono validado por Producción y registra la conformidad de Control de Gestión.'),
  (20,'Aprobar pago del incentivo','gg','Aprueba la propuesta conciliada y las validaciones precedentes.'),
  (21,'Gestionar pago del bono','gh','Referencia de confirmación de pago fuera de BonoRepro.'),
 )
@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='1.9.1'
+VERSION144='1.9.2'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -2383,7 +2383,7 @@ class Service(_Service15_prev):
         return self.store.commit(build)
 
 # ---------- V1.4.5: ruta cronológica + acceso integral de Administración ----------
-SHORT_STEPS145=('Cierre de lotes','Habilitar lotes','Participantes','Asistencia','Cálculo','Validación Producción','Consolidación','Aprobación','Pago')
+SHORT_STEPS145=('Cierre de lotes','Habilitar lotes','Participantes','Asistencia','Cálculo','Validación Producción','Conformidad','Aprobación','Pago')
 PHASES145=(('Preparación',0,3),('Cálculo y validación',3,6),('Aprobación y pago',6,9))
 
 class MemoryStore145:
@@ -3277,7 +3277,7 @@ elif __name__ == "__main__":
             return [step150('Intervalo de evaluación','Define el mes inicial y final del periodo real de asistencia.','att_start_','att_end_'),step150('Descargar asistencia','La matriz ya incluye participantes y faltas sugeridas. Completa faltas confirmadas y sustento de las diferencias; nunca supongas cero si falta información.','datt_'),step150('Subir asistencia','Guarda y sube el Excel completado. Revisa los registros y corrige cualquier observación.','uatt_'),('Confirmar asistencia','Una vez revisadas las faltas reales y sus sustentos, marca la confirmación y registra la actividad.',fallback150('sa_','uatt_')+','+key150('ca_'))]
         if i==4:
             return [step150('Excel original de cálculo','Descarga la plantilla de indicadores, complétala y súbela. También puedes importar un HC como fuente de datos.','calc13_input_'),('Verificar lotes y columnas','Si aparecen varias columnas para un lote, elige la correspondiente. Revisa los indicadores y la propuesta calculada.',key150('calc13_col_')+','+key150('calc13_pay_')+','+fallback150('calc13_ref_','calc13_input_')),('Registrar propuesta calculada','Ingresa la referencia, confirma los criterios y pagos previos y registra la propuesta si las validaciones son correctas.',fallback150('calc13_save_','calc13_input_')+','+key150('calc13_ref_')+','+key150('calc13_ok_'))]
-        name={5:'Validar bono',6:'Consolidar bono',7:'Aprobar incentivo',8:'Registrar pago'}[i]
+        name={5:'Validar bono',6:'Dar conformidad al bono',7:'Aprobar incentivo',8:'Registrar pago'}[i]
         return [step150('Ver distribución y cálculo','Abre el detalle y verifica los importes conciliados por lote y trabajador.','show_approval146_'),(name,('Registra el sustento del pago ya efectuado fuera de BonoRepro; la aplicación no transfiere dinero.' if i==8 else 'Escribe el sustento de la decisión, marca la confirmación y registra la actividad. Solo confirma si los importes son correctos.'),'[data-testid="stForm"]:has('+key150('br150_approvalref_')+')')]
 
     def live_manual(page,force=False):
@@ -3571,7 +3571,7 @@ elif __name__ == "__main__":
     def empty(title,body):st.markdown(f'<div class="empty"><b>{esc(title)}</b><p>{esc(body)}</p></div>',unsafe_allow_html=True)
     def timeline(p=None):
         done=len(p['done']) if p else 0
-        short_names=('Cierre de lotes','Habilitar lotes','Participantes','Asistencia','Herramienta de cálculo','Validación de Producción','Consolidación','Aprobación','Gestión del pago')
+        short_names=('Cierre de lotes','Habilitar lotes','Participantes','Asistencia','Herramienta de cálculo','Validación de Producción','Conformidad','Aprobación','Gestión del pago')
         phase_names=('1. Preparar el bono','2. Completar y validar','3. Aprobar y pagar')
         chunks=[]
         for i,(day,name,role,_) in enumerate(STEPS):
@@ -3592,7 +3592,7 @@ elif __name__ == "__main__":
 
     def journey145(p,embedded=False):
         done=len(p['done']);chunks=[]
-        names=('Cierre','Habilitar lotes','Participantes','Asistencia','Cálculo','Validar bono','Consolidar','Aprobar','Registrar pago')
+        names=('Cierre','Habilitar lotes','Participantes','Asistencia','Cálculo','Validar bono','Conformidad','Aprobar','Registrar pago')
         for i,name in enumerate(names):
             original,label=activity_status145(p,i)
             css='done' if original=='done' else 'closed' if original=='closed' else 'waiting' if original=='locked' else 'running'
@@ -4415,8 +4415,8 @@ elif __name__ == "__main__":
                                             view_calc13(p,calculate13(state,p,p['calc13']['records']),'approval14_'+pid)
                                         with st.form('approve14_'+pid+'_'+str(p['revision'])):
                                             why=st.text_area('Referencia de la decisión',max_chars=500,height=75,key='br150_approvalref_'+pid+'_'+str(p['revision']),placeholder='Documento o sustento de la revisión' if i<8 else 'Referencia del pago ya efectuado')
-                                            check=st.checkbox('Confirmo que revisé y valido esta actividad.' if i<8 else 'Confirmo que el pago fue realizado fuera de BonoRepro.')
-                                            if st.form_submit_button({5:'Validar y continuar',6:'Consolidar y continuar',7:'Aprobar incentivo',8:'Registrar pago'}[i],type='primary',use_container_width=True):
+                                            check=st.checkbox(('Confirmo que revisé el bono y doy mi conformidad.' if i==6 else 'Confirmo que revisé y valido esta actividad.') if i<8 else 'Confirmo que el pago fue realizado fuera de BonoRepro.')
+                                            if st.form_submit_button({5:'Validar y continuar',6:'Confirmar conformidad',7:'Aprobar incentivo',8:'Registrar pago'}[i],type='primary',use_container_width=True):
                                                 if check:perform(lambda:svc.approve14(pid,p['revision'],i,why),'Decisión registrada.')
                                                 else:st.error('Confirma tu decisión.')
                                         if i>=7:st.caption('BonoRepro registra la aprobación y constancia; no realiza transferencias.')
