@@ -1,4 +1,4 @@
-"""BonoRepro V1.7.0 | gestión por lote, aprobaciones y avisos corporativos.
+"""BonoRepro V1.8.0 | gestión por lote, aprobaciones y avisos corporativos.
 El diario es la única fuente de verdad. No se modifica ni borra el historial.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='1.7.0'
+VERSION144='1.8.0'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -1043,6 +1043,463 @@ def read_productive17(blob,pr,state):
         return {'params':params,'candidates':candidates,'payments':{},'digest':hashlib.sha256(blob).hexdigest(),'sheet':'Herramienta productiva BonoRepro'}
     finally:w.close()
 
+# ---------- V1.8 · Levante: matriz HC y origen de cada indicador ----------
+RT18='BR-LEVANTE-MATRIZ-1'
+LEV18_INPUT=(5,6,11,12,13,14,15,16,18,19,22,23,24,25,26,27,39,44)
+LEV18_REQUIRED=(12,13,14,15,16,18,19,22,23,24,25,26,27,39,44)
+LEV18_CALC=(9,10,17,20,28,31,32,33,34,35,37,42)
+LEV18_PIVOT={12:2,13:3,14:34,15:24,16:4,18:28,22:3,23:35,24:26,25:5,26:30}
+LEV18_ROWS=[
+ (5,'General','Inicio'),(6,'General','Fin'),(9,'General','Elegibilidad'),(10,'General','Validación'),
+ (11,'General','Fecha fin Levante'),(12,'General','Genética'),
+ (13,'Hembras','Edad ave al entregar a Prod.'),(14,'Hembras','UNIFORMIDAD HEMBRAS (%)'),
+ (15,'Hembras','Nro aves entregadas a Prod.'),(16,'Hembras','Población inicial'),
+ (17,'Hembras','% CUMP. AVES ENTREGADAS'),(18,'Hembras','Peso ave al entregar a Prod. (kg)'),
+ (19,'Hembras','Peso ave STD (kg)'),(20,'Hembras','% CUMP. PESO'),
+ (22,'Machos','Edad ave al entregar a Prod.'),(23,'Machos','UNIFORMIDAD MACHOS (%)'),
+ (24,'Machos','Nro aves entregadas a Prod.'),(25,'Machos','Población inicial'),
+ (26,'Machos','Peso ave al entregar a Prod. (kg)'),(27,'Machos','Peso ave STD (kg)'),
+ (28,'Machos','% CUMP. PESO'),
+ (31,'Criterios · Hembras','S/ por uniformidad hembras'),(32,'Criterios · Hembras','S/ por aves entregadas'),
+ (33,'Criterios · Hembras','S/ por cumplimiento del peso'),(34,'Criterios · Machos','S/ por uniformidad machos'),
+ (35,'Criterios · Machos','S/ por cumplimiento del peso'),(37,'Resultado','TOTAL PRODUCTIVIDAD LEVANTE'),
+ (39,'Resultado','BONOS RECIBIDOS (S/)'),(42,'Resultado','BONO A PAGAR (S/)'),(44,'Resultado','ESTADO DE PAGO')]
+LEV18_LABEL={r:group+' · '+label for r,group,label in LEV18_ROWS}
+LEV18_MONEY=(31,32,33,34,35,37,39,42)
+LEV18_PCT=(17,20,28)
+LEV18_TABLES=(
+ ('Uniformidad hembras',23,9,10,[(x,float(Decimal(str(y))*3)) for x,y in UNIF13]),
+ ('Uniformidad machos',23,12,13,[(x,float(Decimal(str(y))*2)) for x,y in UNIF13]),
+ ('Aves entregadas',28,9,10,[(0,0),(.96,180)]),
+ ('Peso hembras',31,12,13,[(x,float(Decimal(str(y))*Decimal('1.2'))) for x,y in WEIGHT13]),
+ ('Peso machos',31,14,15,[(x,float(Decimal(str(y))*2)) for x,y in WEIGHT13]))
+def blank18(v):return v is None or (isinstance(v,str) and not v.strip())
+def date18(v):
+    if blank18(v):return None
+    if isinstance(v,(dt.datetime,dt.date)):return v.isoformat()[:10]
+    try:return dt.date.fromisoformat(str(v)[:10]).isoformat()
+    except ValueError:
+        try:return dt.datetime.strptime(str(v),'%d/%m/%Y').date().isoformat()
+        except ValueError:raise RuleError('Fecha inválida. Usa AAAA-MM-DD o DD/MM/AAAA.')
+def num18(v,label):
+    if blank18(v):return None
+    if isinstance(v,str):
+        v=v.strip()
+        if ',' in v and '.' not in v:v=v.replace(',','.')
+    return float(dec13(v,label))
+def code18(v):
+    if isinstance(v,float) and v.is_integer():v=int(v)
+    try:return normalize_lot(v)
+    except RuleError:return None
+def display_input18(r,v):
+    if blank18(v):return ''
+    if r in (13,15,16,22,24,25):
+        try:
+            d=dec13(v)
+            if abs(d-d.to_integral_value())<=Decimal('.000001'):return str(int(d))
+        except RuleError:pass
+    if r in (14,18,19,23,26,27,39):
+        try:return format(dec13(v),'.10f').rstrip('0').rstrip('.') or '0'
+        except RuleError:pass
+    return str(v)
+
+def normalize_input18(r,v):
+    if blank18(v):return None
+    if r in (5,6,11):return date18(v)
+    if r in (12,44):return norm(v)
+    return num18(v,LEV18_LABEL[r])
+def default_record18(s,pr,l):
+    lot=s['lots'][l];g=lot['genetic']
+    return {'lot':l,'model':RT18,'column':'','values':{'8':lot['code'],'12':g if g in ('ROSS','COBB') else None,'19':2.53,'27':2.955},'params':params17(TYPES[0]),'source':'Ingreso manual','digest':'','source_cells':{'19':'Estándar operativo HC','27':'Estándar operativo HC'},'payment':None}
+def levante18(x,p):
+    if p!=params17(TYPES[0]):raise RuleError('Criterios de Levante no reconocidos.')
+    missing=[LEV18_LABEL[r] for r in LEV18_REQUIRED if blank18(x.get(str(r)))]
+    if missing:raise RuleError('Completa: '+', '.join(missing))
+    if norm(x['12']) not in ('ROSS','COBB'):raise RuleError('Genética inválida. Usa ROSS o COBB.')
+    for r in (13,15,16,22,24,25):
+        val=nonneg13(x[str(r)],LEV18_LABEL[r])
+        # Pivot devuelve cantidades con ruido de punto flotante; no se altera la cifra fuente.
+        if abs(val-val.to_integral_value())>Decimal('.000001'):raise RuleError(LEV18_LABEL[r]+': debe ser un entero.')
+    for r in (13,18,19,22,26,27):
+        if nonneg13(x[str(r)],LEV18_LABEL[r])<=0:raise RuleError(LEV18_LABEL[r]+': debe ser mayor que cero.')
+    if nonneg13(x['25'],'Población inicial machos')<=0:raise RuleError('Población inicial machos: debe ser mayor que cero.')
+    if norm(x['44']) not in ('PENDIENTE','PAGADO','NO APLICA','NO APLICA PAGO','NO EVALUADO'):raise RuleError('Estado de pago no reconocido.')
+    c=levante13(x,p)
+    reasons=[]
+    if dec13(x['13'])<21:reasons.append('Edad hembra menor de 21 semanas')
+    if dec13(x['14'])<dec13(p['K3']):reasons.append('Uniformidad hembra menor de 81%')
+    if dec13(x['23'])<dec13(p['L3']):reasons.append('Uniformidad macho menor de 81%')
+    c['10']='Cumple los criterios de edad y uniformidad' if c['9'] else 'No aplica: '+ '; '.join(reasons)
+    return c
+
+def preview_levante18(x,p):
+    pending_paid=blank18(x.get('39'));pending_status=blank18(x.get('44'))
+    prepared=dict(x)
+    if pending_paid:prepared['39']=0
+    if pending_status:prepared['44']='PENDIENTE'
+    c=levante18(prepared,p)
+    if pending_paid or pending_status:c.pop('42',None);c.pop('base',None)
+    return c
+
+def verify_criteria18(w):
+    # Validar únicamente Levante, sin condicionar la carga a las tablas de Producción.
+    has='CRITERIOS DE PAGO HEMBRA Y MACH' in w.sheetnames
+    if has:
+        sh=w['CRITERIOS DE PAGO HEMBRA Y MACH'];g=list(sh.iter_rows(max_row=38,max_col=15,values_only=True))
+        def value(r,c):return g[r-1][c-1]
+        for label,rr,cc,dd,table in LEV18_TABLES:
+            for j,(x,y) in enumerate(table):
+                if dec13(value(rr+j,cc))!=dec13(x) or dec13(value(rr+j,dd))!=dec13(y):raise RuleError('Criterio modificado: '+label+'. No se aplican cambios económicos sin aprobación.')
+        for r,c,expected in ((4,4,1000),(4,5,81),(4,6,81),(10,5,300),(10,7,200),(11,5,180),(12,5,120),(12,7,200)):
+            if dec13(value(r,c))!=dec13(expected):raise RuleError('Resumen de criterios Levante distinto del perfil aprobado.')
+        for i in range(7):
+            if dec13(value(6+i,9))!=i or dec13(value(6+i,10))!=dec13(absence_factor(i)):raise RuleError('Descuento por faltas distinto del perfil Levante.')
+    if '2_Datos' in w.sheetnames:
+        g=list(w['2_Datos'].iter_rows(max_row=14,max_col=41,values_only=True))
+        seen=set()
+        for row in g[3:14]:
+            role=norm(row[16])
+            if role not in BONUS_FACTORS['Levante']['ROSS']:continue
+            if role in seen:raise RuleError('Cargo duplicado en 2_Datos: '+role)
+            seen.add(role)
+            for gen,j in [('ROSS',21),('COBB',22)]:
+                if dec13(row[j])!=dec13(BONUS_FACTORS['Levante'][gen][role]):raise RuleError('Factor Levante modificado: '+role+' '+gen)
+        if seen!=set(BONUS_FACTORS['Levante']['ROSS']):raise RuleError('Tabla de cargos Levante incompleta en 2_Datos.')
+        for i in range(7):
+            if dec13(g[3+i][39])!=i or dec13(g[3+i][40])!=dec13(absence_factor(i)):raise RuleError('Tabla de faltas modificada en 2_Datos.')
+    return has
+
+def open18(blob,formula=False):
+    from openpyxl import load_workbook
+    if len(blob)>30_000_000:raise RuleError('Archivo supera 30 MB.')
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        if sum(i.file_size for i in z.infolist())>250_000_000 or any('vbaproject' in i.filename.lower() for i in z.infolist()):raise RuleError('Libro demasiado grande o con macros.')
+    return load_workbook(io.BytesIO(blob),read_only=True,data_only=not formula,keep_links=False)
+
+def source18(blob,pr,s,filename):
+    from openpyxl.utils import get_column_letter
+    codes={s['lots'][l]['code']:l for l in pr['lots']}
+    records={code:default_record18(s,pr,l) for code,l in codes.items()}
+    digest=hashlib.sha256(blob).hexdigest();notes=[];w=open18(blob)
+    def grid(sh,maxr,maxc=1000):
+        return list(sh.iter_rows(min_row=1,max_row=maxr,max_col=min(sh.max_column or maxc,maxc),values_only=True))
+    def bycol(g,row,start):
+        out={}
+        for i,v in enumerate(g[row-1][start:],start):
+            code=code18(v)
+            if code in codes:out.setdefault(code,[]).append(i)
+        return out
+    def unique(a,label,code):
+        if len(a)>1:raise RuleError('Lote '+code+' duplicado en '+label+'. Corrige la fuente; no se elige una columna al azar.')
+        return a[0] if a else None
+    try:
+        if 'Levante' in w.sheetnames and 'Control' in w.sheetnames:
+            meta=dict(w['Control'].iter_rows(min_col=1,max_col=2,values_only=True))
+            if meta.get('Formato')==RT18:
+                # Las fórmulas de la plantilla son vistas previas; se leen solo entradas.
+                if (meta.get('Expediente'),meta.get('Revision'),meta.get('Tipo'))!=(pr['id'],pr['revision'],TYPES[0]):raise RuleError('Plantilla de otro expediente o revisión. Descarga nuevamente.')
+                if any(dec13(meta.get(k))!=dec13(v) for k,v in params17(TYPES[0]).items()):raise RuleError('Parámetros modificados.')
+                fw=open18(blob,True)
+                try:
+                    sh=fw['Levante'];rows=list(sh.iter_rows(max_row=44,max_col=2+len(codes)))
+                    if [c.value for c in rows[7][2:]]!=list(codes):raise RuleError('Lotes de plantilla modificados.')
+                    for j,(code,r) in enumerate(records.items(),2):
+                        for i in LEV18_INPUT:
+                            c=rows[i-1][j]
+                            if c.data_type in ('f','e'):raise RuleError('Lote '+code+': ingresa valores, no fórmulas, en '+LEV18_LABEL[i])
+                            if i in (14,23) and '%' in getattr(c,'number_format',''):raise RuleError('Uniformidad: utiliza 0 a 100 sin formato porcentual.')
+                            r['values'][str(i)]=normalize_input18(i,c.value);r['source_cells'][str(i)]='Levante!'+get_column_letter(j+1)+str(i)
+                        r.update(column=get_column_letter(j+1),source=filename[:150],digest=digest)
+                        prior=next((old for old in (pr.get('levante_draft18') or {}).get('records',[]) if old['lot']==r['lot']),None)
+                        if prior:
+                            for k in ('source_status','status_conflict','payment','original_values','pivot_column','pivot_cutoff'):
+                                if k in prior:r[k]=prior[k]
+                            for i in LEV18_INPUT:
+                                k=str(i)
+                                if r['values'].get(k)==prior['values'].get(k) and k in prior.get('source_cells',{}):r['source_cells'][k]=prior['source_cells'][k]
+                    return list(records.values()),['Plantilla BonoRepro. Los resultados se recalculan desde las entradas.']
+                finally:fw.close()
+        # Compatibilidad con la plantilla anterior de BonoRepro.
+        if 'Herramienta productiva' in w.sheetnames:
+            src=read_productive17(blob,pr,s)
+            if not src:raise RuleError('Formato de herramienta no reconocido.')
+            for code,r in records.items():
+                a=src['candidates'][code][0]
+                for i in LEV18_INPUT:
+                    if str(i) in a['values'] and not blank18(a['values'][str(i)]):r['values'][str(i)]=normalize_input18(i,a['values'][str(i)])
+                r.update(column=a['column'],source=filename[:150],digest=digest)
+            return list(records.values()),['Plantilla anterior. Completa los indicadores adicionales de machos y confirma el pago.']
+        calcname='1_CALCULO DE BONOS_LEVANTE';pivname='0_LEV_DIN'
+        if calcname not in w.sheetnames and pivname not in w.sheetnames:raise RuleError('No se encontró la hoja 0_LEV_DIN ni la herramienta HC de Levante.')
+        hascriteria=verify_criteria18(w)
+        notes.append('Criterios de Levante comprobados contra el HC.' if hascriteria else 'El archivo no contiene criterios. Se usa el perfil HC de Levante incorporado en BonoRepro.')
+        hc=grid(w[calcname],44) if calcname in w.sheetnames else None
+        hcols=bycol(hc,8,8) if hc else {}
+        if hc and (dec13(hc[2][10])!=81 or dec13(hc[2][11])!=81):raise RuleError('Umbrales de uniformidad del HC modificados.')
+        piv=grid(w[pivname],58) if pivname in w.sheetnames else None
+        pcols=bycol(piv,16,2) if piv else {}
+        if piv:
+            labels={2:'GENETICA',3:'EDADANTESVENTA',4:'POB. INICIAL HEMBRA',5:'ENCASETADOMXLOTETOTAL',24:'HEMBRAS VIVAS',26:'MACHOSVIVOS',28:'PESO REAL HEMBRA',30:'PESO REAL MACHO',34:'UNIFORMIDAD REAL HEMBRA',35:'UNIFORMIDAD REAL MACHO'}
+            for idx,label in labels.items():
+                if piv[15+idx-1][0]!=idx or label not in norm(piv[15+idx-1][1]):raise RuleError('Estructura de 0_LEV_DIN modificada: índice '+str(idx))
+            notes.append('Indicadores leídos de toda la tabla 0_LEV_DIN por código de lote. No se usa el límite fijo BB del nombre definido ni se ejecutan conexiones externas.')
+        else:notes.append('No se encontró 0_LEV_DIN; se usan los indicadores guardados de la hoja de cálculo HC, cuando están disponibles.')
+        # El estado oficial del HC se obtiene de la tabla tb_resultadospagos de 2_Datos.
+        statuses={}
+        if '2_Datos' in w.sheetnames:
+            ds=grid(w['2_Datos'],min(w['2_Datos'].max_row or 2000,2000),9)
+            head=next((i for i,row in enumerate(ds[:40]) if norm(row[1])=='LOTE' and norm(row[2])=='LEVANTE'),None)
+            if head is not None:
+                for row in ds[head+1:]:
+                    code=code18(row[1])
+                    if code in codes:statuses.setdefault(code,[]).append(scalar13(row[2]))
+        pay=grid(w['4_Pago Levante'],8) if '4_Pago Levante' in w.sheetnames else None
+        paycols=bycol(pay,4,4) if pay else {}
+        dates={}
+        if 'Fechas de lotes' in w.sheetnames:
+            for row in w['Fechas de lotes'].iter_rows(min_row=6,max_row=min(w['Fechas de lotes'].max_row or 2000,2000),min_col=2,max_col=4,values_only=True):
+                code=code18(row[0])
+                if code in codes:dates.setdefault(code,[]).append((row[1],row[2]))
+        for code,r in records.items():
+            r.update(source=filename[:150],digest=digest)
+            h=unique(hcols.get(code,[]),calcname,code);pc=unique(pcols.get(code,[]),pivname,code)
+            x=r['values'];orig={};sources=r['source_cells']
+            if h is not None:
+                col=get_column_letter(h+1);r['column']=col
+                orig={str(i):scalar13(hc[i-1][h]) for i in LEV_ROWS};r['original_values']=orig
+                for i in LEV18_INPUT:
+                    v=orig.get(str(i))
+                    if not blank18(v) and (not piv or i not in LEV18_PIVOT):
+                        try:x[str(i)]=normalize_input18(i,v);sources[str(i)]=calcname+'!'+col+str(i)
+                        except RuleError:pass # deja el dato pendiente en la revisión
+            if pc is not None:
+                col=get_column_letter(pc+1);r['pivot_column']=col
+                for i,idx in LEV18_PIVOT.items():
+                    val=piv[15+idx-1][pc]
+                    try:x[str(i)]=normalize_input18(i,val)
+                    except RuleError:x[str(i)]=None
+                    sources[str(i)]=pivname+'!'+col+str(15+idx)
+                r['pivot_cutoff']=scalar13(piv[52][pc])
+            elif piv:
+                notes.append('Lote '+code+': no está en 0_LEV_DIN. Completa indicadores faltantes con sustento; no se usan ceros de BUSCARH.')
+            if len(dates.get(code,[]))==1:
+                for i,v in zip((5,6),dates[code][0]):
+                    if blank18(x.get(str(i))) and not blank18(v):
+                        try:x[str(i)]=date18(v);sources[str(i)]='Fechas de lotes'
+                        except RuleError:pass
+            ss=statuses.get(code,[])
+            if len(ss)>1:raise RuleError('Lote '+code+' duplicado en 2_Datos.')
+            if ss and not blank18(ss[0]):
+                status=norm(ss[0]);r['source_status']=status
+                if not blank18(x.get('44')) and norm(x['44'])!=status:r['status_conflict']=True
+                x['44']=status;sources['44']='2_Datos · tb_resultadospagos'
+            elif not blank18(x.get('44')):r['source_status']=norm(x['44'])
+            # 4_Pago tiene grupos repetidos: la columna de monto lleva genética.
+            ps=[i for i in paycols.get(code,[]) if norm(pay[4][i]) in ('ROSS','COBB')]
+            j=unique(ps,'4_Pago Levante (grupo de pago)',code)
+            if j is not None:r['payment']={'column':get_column_letter(j+1),'genetic':norm(pay[4][j]),'base':scalar13(pay[5][j]),'first':scalar13(pay[6][j]),'second':None,'total_excel':scalar13(pay[7][j])}
+            if h is None and pc is None:notes.append('Lote '+code+': no encontrado. Ingresa indicadores manualmente o carga otra fuente.')
+        return list(records.values()),notes
+    finally:w.close()
+
+def draft_snapshot18(pr,s,records):
+    import copy
+    if len(records)!=len(pr['lots']) or {r['lot'] for r in records}!=set(pr['lots']):raise RuleError('Faltan lotes del expediente.')
+    out=copy.deepcopy(records)
+    for r in out:
+        if r.get('model')!=RT18 or r.get('params')!=params17(TYPES[0]) or code18(r['values'].get('8'))!=s['lots'][r['lot']]['code']:raise RuleError('Borrador Levante inválido.')
+        r.pop('calculated',None);r.pop('preview_calculated',None)
+        try:r['calculated']=levante18(r['values'],r['params'])
+        except RuleError:
+            try:r['preview_calculated']=preview_levante18(r['values'],r['params'])
+            except RuleError:pass
+    return out
+
+def format_value18(row,value):
+    if blank18(value):return '—'
+    if row in LEV18_MONEY:return f'S/ {float(value):,.2f}'
+    if row in LEV18_PCT:return f'{float(value):.2%}'
+    if row in (14,23):return f'{float(value):.2f}'
+    if row in (18,19,26,27):return f'{float(value):.3f}'
+    if row in (9,13,15,16,22,24,25):return f'{float(value):,.0f}'
+    if row in (5,6,11):return str(value)[:10]
+    return str(value)
+
+def matrix_html18(records):
+    from html import escape
+    def safe(v):return escape(str(v),quote=True)
+    results=[]
+    for r in records:
+        try:c=r.get('calc') or r.get('calculated') or (preview_levante18(r['values'],r['params']) if r.get('model')==RT18 else {})
+        except (RuleError,KeyError,TypeError):c={}
+        results.append(c)
+    h=['<div class="br18-wrap"><table class="br18-matrix"><thead><tr><th>Indicador / código de lote</th>']
+    for r in records:h.append('<th>'+safe(r['values'].get('8',''))+'</th>')
+    h.append('</tr></thead><tbody>');last=None
+    for i,group,label in LEV18_ROWS:
+        if group!=last:
+            h.append('<tr class="br18-section"><th>'+safe(group)+'</th>'+('<td></td>'*len(records))+'</tr>');last=group
+        cl='key' if i in (14,20,23,28) else 'metric' if i in (17,19,27,12) else 'total' if i in (37,42) else ''
+        h.append(f'<tr class="{cl}"><th>{safe(label)}</th>')
+        for r,c in zip(records,results):
+            value=c.get(str(i)) if i in LEV18_CALC else r['values'].get(str(i))
+            if i==10 and blank18(value) and c.get('9') is not None:value='Cumple edad y uniformidad' if c['9'] else 'No cumple edad o uniformidad'
+            css='missing' if blank18(value) and i in LEV18_REQUIRED else ''
+            if i in (31,32,33,34,35) and not blank18(value):css='yes' if float(value)>0 else 'no'
+            if i==10 and not blank18(value):css='yes' if c.get('9') else 'no'
+            if i==44 and norm(value) not in ('PENDIENTE',''):css='no'
+            try:v=format_value18(i,value)
+            except (ValueError,TypeError):v=str(value)
+            h.append(f'<td class="{css}">{safe(v)}</td>')
+        h.append('</tr>')
+    h.append('</tbody></table></div>')
+    return """<style>
+.br18-wrap{overflow:auto;max-height:760px;border:1px solid #b8c8d4;border-radius:8px;background:white}
+.br18-matrix{border-collapse:separate;border-spacing:0;width:100%;font-size:13px;color:#172f43}
+.br18-matrix td,.br18-matrix th{padding:5px 10px;border-right:1px solid #d3dce2;border-bottom:1px solid #d3dce2;min-width:116px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.br18-matrix th:first-child{position:sticky;left:0;background:#fff;z-index:2;text-align:left;min-width:235px;max-width:270px;white-space:normal;font-weight:600}
+.br18-matrix thead th{position:sticky;top:0;background:#70a94a;color:#fff;text-align:center;font-weight:750;z-index:3}
+.br18-matrix thead th:first-child{background:#44782b;z-index:4}
+.br18-matrix .br18-section th,.br18-matrix .br18-section td{background:#e5edf5;color:#094780;font-weight:750;text-align:left}
+.br18-matrix .key td,.br18-matrix .key th{background:#ffe292;font-weight:650}
+.br18-matrix .metric td,.br18-matrix .metric th{background:#e4e6e7}
+.br18-matrix .total td,.br18-matrix .total th{background:#dbeed4;font-weight:750;border-top:1px solid #70925d}
+.br18-matrix td.yes{background:#d7ebc8;color:#285a20;font-weight:650;white-space:normal;min-width:142px}
+.br18-matrix td.no{background:#fce2df;color:#972c27;font-weight:650;white-space:normal;min-width:142px}
+.br18-matrix td.missing{background:#fff3df;color:#8b520b}
+</style>"""+''.join(h)
+
+def criteria_book18(w):
+    sh=w.create_sheet('Criterios Levante')
+    sh.append(['CRITERIOS DE PAGO · LEVANTE','Límite / factor','Monto S/'])
+    sh.append(['Uniformidad mínima hembras',81]);sh.append(['Uniformidad mínima machos',81]);sh.append(['Edad mínima hembras (sem)',21])
+    refs={}
+    for label,rr,cc,dd,table in LEV18_TABLES:
+        sh.append([label,'Desde (inclusive)','Monto S/']);start=sh.max_row+1
+        for x,y in table:
+            sh.append([label,float(x),y])
+            sh.cell(sh.max_row,2).number_format='0.00000000%' if label in ('Aves entregadas','Peso hembras','Peso machos') else '0.0000'
+            sh.cell(sh.max_row,3).number_format='"S/ "#,##0.00'
+        refs[label]=f"'Criterios Levante'!$B${start}:$C${sh.max_row}"
+    sh.append(['CARGO','FACTOR ROSS','FACTOR COBB'])
+    for role,factor in BONUS_FACTORS['Levante']['ROSS'].items():
+        sh.append([role,factor,BONUS_FACTORS['Levante']['COBB'][role]])
+        sh.cell(sh.max_row,2).number_format='0.00%';sh.cell(sh.max_row,3).number_format='0.00%'
+    sh.append(['Faltas injustificadas','Factor descuento'])
+    for n in range(7):
+        sh.append([n,absence_factor(n)]);sh.cell(sh.max_row,2).number_format='0%'
+    from openpyxl.styles import Font,PatternFill
+    sh.column_dimensions['A'].width=34;sh.column_dimensions['B'].width=24;sh.column_dimensions['C'].width=24
+    for row in sh:
+        if row[1].value in ('Desde (inclusive)','FACTOR ROSS','Factor descuento','Límite / factor'):
+            for c in row:c.fill=PatternFill('solid',fgColor='094780');c.font=Font(color='FFFFFF',bold=True)
+    return refs
+
+def matrix_sheet18(w,records,template=False):
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side, Protection
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.datavalidation import DataValidation
+    from openpyxl.formatting.rule import CellIsRule
+    sh=w.create_sheet('Levante',0);sh.sheet_view.showGridLines=False
+    sh['A4']='LEVANTE';sh['A4'].font=Font(name='Calibri',size=14,bold=True,color='094780')
+    sh['A7']='Grupo';sh['B7']='Indicador';sh['B8']='Código lotes'
+    sh.column_dimensions['A'].width=22;sh.column_dimensions['B'].width=45
+    sh.freeze_panes='C9';sh.sheet_properties.pageSetUpPr.fitToPage=True
+    sh.page_setup.orientation='landscape';sh.page_setup.fitToWidth=1;sh.page_setup.fitToHeight=1;sh.print_title_rows='7:8'
+    refs=criteria_book18(w)
+    for j,r in enumerate(records,3):
+        col=get_column_letter(j);sh.column_dimensions[col].width=21;sh.cell(8,j,r['values']['8']).data_type='s'
+        c=r.get('calc') or r.get('calculated') or {}
+        if not c and not template:
+            try:c=levante18(r['values'],r['params'])
+            except RuleError:c={}
+        for i,group,label in LEV18_ROWS:
+            if j==3:sh.cell(i,1,group);sh.cell(i,2,label)
+            val=c.get(str(i)) if i in LEV18_CALC else r['values'].get(str(i))
+            if i==10 and blank18(val) and c.get('9') is not None:val='Cumple edad y uniformidad' if c['9'] else 'No cumple edad o uniformidad'
+            cell=sh.cell(i,j)
+            if val is not None:
+                if i in (5,6,11):
+                    try:val=dt.date.fromisoformat(str(val)[:10])
+                    except ValueError:pass
+                cell.value=val
+                if isinstance(val,str):cell.data_type='s'
+            cell.number_format='0.00%' if i in LEV18_PCT else '"S/ "#,##0.00' if i in LEV18_MONEY else '0.000' if i in (18,19,26,27) else '0.00' if i in (14,23) else '#,##0' if i in (9,13,15,16,22,24,25) else 'dd/mm/yyyy' if i in (5,6,11) else 'General'
+            if template and i in LEV18_INPUT:cell.protection=Protection(locked=False)
+        if template:
+            def f(row,formula):sh.cell(row,j,formula)
+            # Todos los criterios apuntan a la hoja de reglas de este mismo libro.
+            gate=f'OR(COUNT({col}13,{col}14,{col}23)<3,{col}12="")'
+            f(9,f'=IF({gate},"",IF(AND({col}13>=\'Criterios Levante\'!$B$4,{col}14>=\'Criterios Levante\'!$B$2,{col}23>=\'Criterios Levante\'!$B$3),1,0))')
+            f(10,f'=IF({col}9="","Pendiente",IF({col}9=1,"Cumple edad y uniformidad","No cumple edad o uniformidad"))')
+            for out,a,b,offset in [(17,15,16,''),(20,18,19,'-1'),(28,26,27,'-1')]:
+                f(out,f'=IF(OR(COUNT({col}{a},{col}{b})<2,{col}{b}<=0),"",{col}{a}/{col}{b}{offset})')
+            for row,driver,label in [(31,14,'Uniformidad hembras'),(32,17,'Aves entregadas'),(33,20,'Peso hembras'),(34,23,'Uniformidad machos'),(35,28,'Peso machos')]:
+                lower=refs[label].split(":")[0]
+                f(row,f'=IF(OR({col}9="",{col}{driver}=""),"",IF(OR({col}9=0,{col}{driver}<{lower}),0,VLOOKUP({col}{driver},{refs[label]},2,TRUE)))')
+            f(37,f'=IF(COUNT({col}31:{col}35)<5,"",SUM({col}31:{col}35))')
+            f(42,f'=IF(COUNT({col}37,{col}39)<2,"",{col}37-{col}39)')
+            for row,choices in ((12,'ROSS,COBB'),(44,'PENDIENTE,PAGADO,NO APLICA')):
+                dv=DataValidation(type='list',formula1='"'+choices+'"',allow_blank=False);dv.showErrorMessage=True;sh.add_data_validation(dv);dv.add(sh.cell(row,j))
+    for i in [7,8]+[r for r,_,_ in LEV18_ROWS]:
+        sh.row_dimensions[i].height=44 if i==10 else 20
+        for j in range(1,3+len(records)):
+            cell=sh.cell(i,j)
+            fill='70A94A' if i in (7,8) else 'FFE292' if i in (14,20,23,28) else 'D9D9D9' if i in (12,17,19,27) else 'DDEED3' if i in (37,42) else 'FFF1D5' if template and i in LEV18_INPUT and j>=3 else 'FFFFFF'
+            cell.fill=PatternFill('solid',fgColor=fill);cell.font=Font(name='Calibri',size=11,bold=i in (7,8,14,20,23,28,37,42) or j<=2,color='FFFFFF' if i in (7,8) else '203548')
+            cell.alignment=Alignment(horizontal='left' if j<=2 else 'center' if i in (7,8,10,12,44) else 'right',vertical='center',wrap_text=i==10 or j<=2)
+            side=Side(style='thin',color='C7D0D6');cell.border=Border(bottom=side,right=side)
+    last=get_column_letter(2+len(records))
+    for row in range(31,36):
+        rg=f'C{row}:{last}{row}'
+        sh.conditional_formatting.add(rg,CellIsRule(operator='greaterThan',formula=['0'],fill=PatternFill('solid',fgColor='C6E0B4')))
+        # Zero inputs are real values, blank results must not appear as rejected payments.
+        from openpyxl.formatting.rule import FormulaRule
+        sh.conditional_formatting.add(rg,FormulaRule(formula=[f'AND(C{row}<>"",C{row}=0)'],fill=PatternFill('solid',fgColor='FCE1DD')))
+    if template:sh.protection.sheet=True
+    sh.print_area=f'A4:{last}44'
+    return sh
+
+def template18(pr,s,records=None):
+    from openpyxl import Workbook
+    w=Workbook();w.remove(w.active);records=records or [default_record18(s,pr,l) for l in pr['lots']]
+    matrix_sheet18(w,records,template=True)
+    m=w.create_sheet('Control')
+    for k,v in [('Formato',RT18),('Expediente',pr['id']),('Revision',pr['revision']),('Tipo',TYPES[0]),*params17(TYPES[0]).items()]:m.append([k,v])
+    guide=w.create_sheet('Instrucciones');guide.column_dimensions['A'].width=110
+    for msg in ['Completa entradas desbloqueadas. Las fórmulas son una vista previa; BonoRepro recalcula al importar.','Uniformidad: número de 0 a 100 (ejemplo 91.5). Peso: kg. Fechas opcionales.','El estándar HC es 2.53 kg hembras, 2.955 kg machos. Confirma si corresponde al lote.','No dejes en blanco bonos recibidos: ingresa 0 solo si no hubo abonos.','No cambies el código de lote ni los criterios. Confirma estado de pago.']:guide.append([msg])
+    b=io.BytesIO();w.save(b);w.close();return b.getvalue()
+
+def add_pay_matrix18(w,calc):
+    from openpyxl.styles import Font,PatternFill,Alignment
+    from openpyxl.utils import get_column_letter
+    sh=w.create_sheet('4_Pago Levante',1)
+    codes=[r['code'] for r in calc['lots']];by={(r['dni'],r['code']):r for r in calc['workers']};n=len(codes)
+    sh.append(['','','',*codes,*codes,*codes,'TOTAL S/'])
+    sh.append(['','','',*[r['genetic'] for r in calc['lots']],*['']*(2*n)])
+    sh.append(['','','Base por lote',*[r['base'] for r in calc['lots']]])
+    for a,b,label in [(4,3+n,'Participación'),(4+n,3+2*n,'Faltas'),(4+2*n,3+3*n,'Bono por lote (S/)')]:
+        if a<b:sh.merge_cells(start_row=4,start_column=a,end_row=4,end_column=b)
+        sh.cell(4,a,label)
+    sh.append(['DNI','NOMBRE','CARGO BONO',*codes,*codes,*codes,'TOTAL S/'])
+    for t in calc['totals']:
+        dni=t['dni'];roles=sorted({r['role'] for r in calc['workers'] if r['dni']==dni});row=[dni,t['name'],', '.join(roles)]
+        for k in ('pct','faltas','net'):
+            for code in codes:
+                r=by.get((dni,code));row.append(None if r is None else r[k]/100 if k=='pct' else r[k])
+        row.append(t['net']);sh.append(row)
+        for j in range(4,4+n):sh.cell(sh.max_row,j).number_format='0.00%'
+        for j in range(4+2*n,5+3*n):sh.cell(sh.max_row,j).number_format='"S/ "#,##0.00'
+    for r in (1,4,5):
+        for c in sh[r]:
+            c.fill=PatternFill('solid',fgColor='70A94A' if r==1 else '094780');c.font=Font(color='FFFFFF',bold=True);c.alignment=Alignment(horizontal='center')
+    for j in range(1,5+3*n):sh.column_dimensions[get_column_letter(j)].width=36 if j==2 else 20 if j==3 else 15
+    for row in sh.iter_rows():
+        for cell in row:
+            if isinstance(cell.value,str):cell.data_type='s'
+    sh.freeze_panes='D6';sh.auto_filter.ref=f'A5:{get_column_letter(4+3*n)}{sh.max_row}';sh.sheet_view.showGridLines=False
+
+
 def productive_template(pr, state):
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment
@@ -1115,13 +1572,17 @@ def calculate13(s,pr,records):
         lot=s['lots'][r['lot']];x=r['values'];typ=pr['type'];lev=typ==TYPES[0];gen=x['12' if lev else '21']
         if gen not in ('ROSS','COBB') or (lot['genetic']!='Por confirmar' and lot['genetic']!=gen):raise RuleError('Genética inconsistente en lote '+lot['code'])
         if normalize_lot(x['8' if lev else '15'])!=lot['code']:raise RuleError('Código de lote no coincide.')
-        native=r.get('model')==RT17
+        native=r.get('model') in (RT17,RT18)
         if native:
-            try:calc=native17(typ,x,r['params'])
+            try:
+                if r.get('model')==RT18 and typ!=TYPES[0]:raise RuleError('El modelo de Levante no corresponde al tipo de bono.')
+                calc=levante18(x,r['params']) if r.get('model')==RT18 else native17(typ,x,r['params'])
+                if r.get('model')==RT18 and 'calculated' in r and r['calculated']!=calc:raise RuleError('El cálculo guardado no coincide con sus entradas.')
             except (RuleError,KeyError) as ex:raise RuleError('Lote '+lot['code']+': '+str(ex)) from ex
             diffs=[]
         else:calc,diffs=compare13(typ,x,r['params'])
         status=norm(x['44' if lev else ('56' if typ==TYPES[1] else '58')]);base=calc['base']
+        if r.get('model')==RT18 and (r.get('status_conflict') or (r.get('source_status') and norm(r['source_status'])!=status)):diffs.append('Estado de pago inconsistente con la fuente. Corrige el HC o sustenta en una fuente actualizada.')
         if base<0:diffs.append('Saldo negativo')
         if status not in ('PENDIENTE',):diffs.append('Estado de pago: '+status)
         if calc.get('conflict') and not native:diffs.append('Fila 47: dependencia de primera etapa')
@@ -1139,7 +1600,7 @@ def calculate13(s,pr,records):
             if typ==TYPES[2] and norm(payment['first']) not in ('PAGADO','NO APLICA','NO APLICA PAGO'):diffs.append('Primera etapa no cerrada en hoja 4_Pago')
         # Una segunda etapa requiere evidencia explícita del pago anterior, no inferirlo de fila 51.
         if typ==TYPES[2] and norm(x['56']) not in ('PAGADO','NO APLICA','NO APLICA PAGO'):diffs.append('Primera etapa sin cierre acreditado')
-        lookup[r['lot']]=(gen,base);lotrows.append({'lot':r['lot'],'code':lot['code'],'genetic':gen,'column':r['column'],'base':base,'status':status,'diffs':diffs,'values':x,'calc':calc,'payment':payment,'source':r.get('source',''),'digest':r.get('digest',''),'formulas':r.get('formulas',{}),'params':r['params'],'model':RT17 if native else RT13})
+        lookup[r['lot']]=(gen,base);lotrows.append({'lot':r['lot'],'code':lot['code'],'genetic':gen,'column':r['column'],'base':base,'status':status,'diffs':diffs,'values':x,'calc':calc,'payment':payment,'source':r.get('source',''),'digest':r.get('digest',''),'formulas':r.get('formulas',{}),'params':r['params'],'model':r.get('model') if native else RT13,'source_cells':r.get('source_cells',{}),'pivot_column':r.get('pivot_column',''),'pivot_cutoff':r.get('pivot_cutoff'),'original_values':r.get('original_values',{})})
     # Una persona por lote: sumar participaciones antiguas por galpón ANTES de aplicar factor.
     parts={}
     for row in pr['participants']['rows']:
@@ -1201,10 +1662,12 @@ _Service13_prev=Service
 class Service(_Service13_prev):
     def submit_calc13(self,pid,expected,records,reference):
         def build(s):
-            pr=checked_process(s,pid,expected,4,self.user);calc=calculate13(s,pr,records)
+            pr=checked_process(s,pid,expected,4,self.user)
+            saved_records=draft_snapshot18(pr,s,records) if pr['type']==TYPES[0] and all(r.get('model')==RT18 for r in records) else records
+            calc=calculate13(s,pr,saved_records)
             if calc['blocked']:raise RuleError('Existen datos o estados de pago observados; no se registra la propuesta.')
             ref=clean(reference,'Referencia de revisión de criterios y pagos previos',400)
-            data={'version':RT13,'motor':RT17 if all(r.get('model')==RT17 for r in records) else RT13,'records':records,'net':calc['net'],'reference':ref,'participant_revision':pr['participants']['revision'],'attendance_revision':pr['attendance']['revision']}
+            data={'version':RT13,'motor':RT18 if all(r.get('model')==RT18 for r in saved_records) else RT17 if all(r.get('model')==RT17 for r in saved_records) else RT13,'records':saved_records,'net':calc['net'],'reference':ref,'participant_revision':pr['participants']['revision'],'attendance_revision':pr['attendance']['revision']}
             return checked_event('COMPLETE',pid,expected+1,self.user,pr['farm'],{'step':4,'evidence':'Cálculo validado con criterios operativos: '+ref,'data':data})
         return self.store.commit(build)
 
@@ -1335,11 +1798,11 @@ def export_calc13(pr,calc):
     from openpyxl import Workbook
     from openpyxl.styles import Font,PatternFill
     from openpyxl.utils import get_column_letter
-    w=Workbook();a=w.active;a.title='Consolidado revisión';a.append(['DNI','NOMBRE','BRUTO S/','NETO S/'])
+    w=Workbook();a=w.active;a.title='Consolidado revisión';lev=pr['type']==TYPES[0];a.append(['DNI','NOMBRE','BRUTO S/','NETO S/'])
     for r in calc['totals']:a.append([r['dni'],r['name'],r['gross'],r['net']])
     d=w.create_sheet('Distribución');d.append(['DNI','NOMBRE','LOTE','CARGO','BASE','PARTICIPACION','FACTOR CARGO','FALTAS','FACTOR FALTAS','BRUTO','NETO'])
     for r in calc['workers']:
-        n=d.max_row+1;d.append([r['dni'],r['name'],r['code'],r['role'],r['base'],r['pct']/100,r['factor'],r['faltas'],r['af'],f'=E{n}*F{n}*G{n}',f'=J{n}*I{n}'])
+        n=d.max_row+1;d.append([r['dni'],r['name'],r['code'],r['role'],r['base'],r['pct']/100,r['factor'],r['faltas'],r['af'],r['gross'] if lev else f'=E{n}*F{n}*G{n}',r['net'] if lev else f'=J{n}*I{n}'])
         for j in (6,7,9):d.cell(n,j).number_format='0.00%'
     l=w.create_sheet('Conciliación por lote');l.append(['LOTE','GENETICA','COLUMNA ORIGEN','BASE','ESTADO','OBSERVACIONES','ARCHIVO','SHA256','COLUMNA PAGO'])
     v=w.create_sheet('Variables originales');v.append(['LOTE','FILA EXCEL','VALOR ORIGINAL','RECALCULADO','CAMPO','CELDA','FORMULA ORIGINAL (TEXTO)'])
@@ -1356,8 +1819,8 @@ def export_calc13(pr,calc):
         n=m.max_row+1;cells=[]
         for code in codes:
             refs=[str(j) for j,x in enumerate(calc['workers'],2) if x['dni']==r['dni'] and x['code']==code]
-            cells.append('='+ '+'.join(f"'Distribución'!K{j}" for j in refs) if refs else 0)
-        m.append([r['dni'],r['name'],*cells,f'=ROUND(SUM(C{n}:{get_column_letter(2+len(codes))}{n}),2)'])
+            cells.append(sum(x['net'] for x in calc['workers'] if x['dni']==r['dni'] and x['code']==code) if lev else ('='+ '+'.join(f"'Distribución'!K{j}" for j in refs) if refs else 0))
+        m.append([r['dni'],r['name'],*cells,r['net'] if lev else f'=ROUND(SUM(C{n}:{get_column_letter(2+len(codes))}{n}),2)'])
         for j in range(3,m.max_column+1):m.cell(n,j).number_format='#,##0.00'
     criteria=w.create_sheet('Criterios operativos');criteria.append(['CRITERIO','TRAMO / CARGO','GENÉTICA','VALOR / FACTOR','REFERENCIA'])
     for x,y in UNIF13:
@@ -1365,9 +1828,10 @@ def export_calc13(pr,calc):
     for x,y in [(0,0),(.96,180)]:criteria.append(['Aves entregadas hembras',x,'Todas',y,'CRITERIOS · I28:J29'])
     for x,y in WEIGHT13:
         criteria.append(['Desviación peso hembras',x,'Todas',float(Decimal(str(y))*Decimal('1.2')),'CRITERIOS · L31:M38']);criteria.append(['Desviación peso machos',x,'Todas',float(Decimal(str(y))*2),'CRITERIOS · N31:O38'])
-    for x,y in HEALTH13:
+    for x,y in ([] if lev else HEALTH13):
         criteria.append(['Sanidad producción · etapa 1',x,'Todas',y,'CRITERIOS · C70:D74']);criteria.append(['Sanidad producción · etapa 2',x,'Todas',y,'CRITERIOS · C86:D90'])
     for family,genetics in BONUS_FACTORS.items():
+        if lev and family!='Levante':continue
         for gen,roles in genetics.items():
             for role,factor in roles.items():criteria.append(['Factor por cargo · '+family,role,gen,factor,'2_Datos'])
     for n in range(7):criteria.append(['Factor faltas',str(n) if n<6 else '6 o más','Todas',absence_factor(n),'2_Datos · AN4:AO10'])
@@ -1382,6 +1846,18 @@ def export_calc13(pr,calc):
                 if sh in (a,d,m) and cell.column==1:cell.number_format='@'
                 if (sh==a and cell.column>=3) or (sh==d and cell.column in (5,10,11)):cell.number_format='#,##0.00'
     v.column_dimensions['E'].width=48;v.column_dimensions['G'].width=85;par.column_dimensions['C'].width=45;criteria.column_dimensions['A'].width=40;criteria.column_dimensions['B'].width=31;criteria.column_dimensions['E'].width=32
+    if lev:
+        matrix_sheet18(w,calc['lots']);add_pay_matrix18(w,calc)
+        o=w.create_sheet('Origen Levante');o.append(['LOTE','INDICADOR','FUENTE','VALOR UTILIZADO','VALOR HC GUARDADO'])
+        for r in calc['lots']:
+            for i,origin in r.get('source_cells',{}).items():o.append([r['code'],LEV18_LABEL.get(int(i),i),origin,r['values'].get(i),r.get('original_values',{}).get(i)])
+            if r.get('pivot_cutoff'):o.append([r['code'],'Fecha máxima registrada en tabla dinámica','0_LEV_DIN · fila 53',r['pivot_cutoff'],None])
+        for col,width in [('A',18),('B',48),('C',46),('D',25),('E',25)]:o.column_dimensions[col].width=width
+        for cell in o[1]:cell.fill=PatternFill('solid',fgColor='094780');cell.font=Font(color='FFFFFF',bold=True)
+        for row in o.iter_rows(min_row=2):
+            for cell in row:
+                if isinstance(cell.value,str):cell.data_type='s'
+        o.freeze_panes='C2';w.active=0
     buf=io.BytesIO();w.save(buf);return buf.getvalue()
 
 
@@ -2056,6 +2532,34 @@ class Service(_Service_close_prev):
             if not pr or pr['revision']!=expected or not pr.get('pending_close'):raise RuleError('Actividad desactualizada.')
             allow(self.user,pr['farm'],STEPS[len(pr['done'])][2])
             return event('STAGE_CLOSE',pid,expected+1,self.user,pr['farm'],{'notice':pr['pending_close']['notice']})
+        return self.store.commit(build)
+
+# Borrador económico persistente, sin notificación ni avance de etapa.
+_apply18_prev=apply
+def apply(s,e):
+    kind=e['event_type'];pr=s.get('processes',{}).get(e['entity_id'])
+    if kind=='LEVANTE_DRAFT18':
+        p=json.loads(e['payload_json'])
+        if 'packed13' in p:
+            dec=zlib.decompressobj();raw=dec.decompress(base64.b64decode(p['packed13'],validate=True),2_000_001)
+            if len(raw)>2_000_000 or not dec.eof or dec.unused_data:raise RuleError('Borrador comprimido inválido.')
+            p=json.loads(raw)
+        if not pr or pr['type']!=TYPES[0] or pr['status']!='En gestión' or len(pr['done'])!=4 or pr.get('pending_close') or e['revision']!=pr['revision']+1 or e['farm']!=pr['farm'] or e['role'] not in ('admin',STEPS[4][2]) or not e['actor']:raise RuleError('Borrador fuera de etapa o revisión.')
+        records=draft_snapshot18(pr,s,p['records'])
+        if records!=p['records']:raise RuleError('Borrador inconsistente.')
+        pr['levante_draft18']={'records':records,'revision':e['revision'],'actor':e['actor'],'at':e['timestamp']}
+        pr['revision']=e['revision'];return
+    _apply18_prev(s,e)
+    if kind=='COMPLETE' and pr and pr.get('calc13'):pr.pop('levante_draft18',None)
+    if kind=='REOPEN' and pr and len(pr['done'])<4:pr.pop('levante_draft18',None)
+
+_Service18_prev=Service
+class Service(_Service18_prev):
+    def save_draft18(self,pid,expected,records):
+        def build(s):
+            pr=checked_process(s,pid,expected,4,self.user)
+            if pr['type']!=TYPES[0]:raise RuleError('El borrador corresponde a Levante.')
+            return checked_event('LEVANTE_DRAFT18',pid,expected+1,self.user,pr['farm'],{'records':draft_snapshot18(pr,s,records)})
         return self.store.commit(build)
 
 if __name__ == "__main__" and sys.argv[1:] == ["--crear-usuario"]:
@@ -3138,10 +3642,13 @@ elif __name__ == "__main__":
     def view_calc13(p,calc,tag):
         a,b,c=st.columns(3);a.metric('Lotes',len(calc['lots']));b.metric('Trabajadores',len(calc['totals']));c.metric('Propuesta total',f"S/ {calc['net']:,.2f}")
         st.caption('Importes calculados · precisión interna por lote; consolidado por DNI a centavos. No autoriza el pago.')
-        st.dataframe([{'Lote':r['code'],'Genética':r['genetic'],'Base S/':r['base'],'Estado de pago':r['status'],'Validación':', '.join(r['diffs']) if r['diffs'] else 'Validado' if r.get('model')==RT17 else 'Coincide'} for r in calc['lots']],hide_index=True,use_container_width=True)
+        st.dataframe([{'Lote':r['code'],'Genética':r['genetic'],'Base S/':r['base'],'Estado de pago':r['status'],'Validación':', '.join(r['diffs']) if r['diffs'] else 'Validado' if r.get('model') in (RT17,RT18) else 'Coincide'} for r in calc['lots']],hide_index=True,use_container_width=True)
         if calc['blocked']:st.error('Hay datos o estados observados. Corrige lo indicado por lote antes de registrar.')
         if any(r.get('model')==RT17 and r['calc'].get('conflict') for r in calc['lots']):st.warning('La fórmula HC de productividad de segunda etapa depende de la elegibilidad de primera etapa (fila 47). La sanidad depende de la segunda. Se conserva esa lógica; revisa ambas condiciones.')
-        with st.expander('Desglose de indicadores y componentes del bono',expanded=True):
+        if p['type']==TYPES[0]:
+            st.markdown('#### Matriz de evaluación de Levante')
+            st.markdown(matrix_html18(calc['lots']),unsafe_allow_html=True)
+        with st.expander('Desglose de indicadores y componentes del bono',expanded=p['type']!=TYPES[0]):
             fields=(31,32,33,34,35,37,42) if p['type']==TYPES[0] else (44,45,46) if p['type']==TYPES[1] else (44,45,46,47,48,49,53,54)
             st.dataframe([{'Lote':r['code'],**{fields144(p['type'])[k]:cents13(r['calc'][str(k)]) for k in fields}} for r in calc['lots']],hide_index=True,use_container_width=True)
         with st.expander('Distribución por DNI y lote',expanded=False):
@@ -3152,11 +3659,109 @@ elif __name__ == "__main__":
             for r in calc['lots']:
                 st.markdown('**Lote '+esc(r['code'])+' · '+esc(r['genetic'])+'**')
                 st.caption('Columna '+r['column']+' · datos de entrada y resultados del motor.')
+                if r.get('source_cells'):
+                    st.dataframe([{'Indicador':LEV18_LABEL.get(int(k),k),'Fuente':v,'Valor utilizado':r['values'].get(k)} for k,v in r['source_cells'].items()],hide_index=True,use_container_width=True)
                 st.dataframe([{k:('' if v is None else str(v)) for k,v in f.items()} for f in field_rows144(p['type'],r,r['calc'])],hide_index=True,use_container_width=True)
                 st.dataframe([{'Celda':k,'Parámetro':PARAM_FIELDS144.get(k,k),'Valor':v} for k,v in r.get('params',{}).items()],hide_index=True,use_container_width=True)
                 st.caption('Origen de pago: '+str((r.get('payment') or {}).get('column','—'))+' · Total original: '+str((r.get('payment') or {}).get('total_excel','Sin dato histórico')))
+                if r.get('pivot_cutoff'):st.caption('Última fecha registrada en la tabla dinámica (no equivale automáticamente a fecha fin de Levante): '+str(r['pivot_cutoff'])[:10])
         st.download_button('Descargar cálculo del bono (Excel)',export_calc13(p,calc),file_name=friendly_filename(p,'Revision_calculo'),mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='calc13_export_'+tag,use_container_width=True)
+    def calculation_step18(p,key):
+        import copy
+        import pandas as pd
+        st.markdown('### Herramienta de cálculo · Levante')
+        st.caption('Importa el Excel HC habitual o completa la matriz. Se recuperan los lotes, participantes y faltas del expediente.')
+        saved=p.get('levante_draft18')
+        backup=(p.get('reopen_backup',{}).get('4',{}).get('data',{}).get('calc13') or {})
+        prior=backup.get('records',[])
+        base=copy.deepcopy(saved['records']) if saved else copy.deepcopy(prior) if prior and all(r.get('model')==RT18 for r in prior) else [default_record18(state,p,l) for l in p['lots']]
+        for r in base:r.setdefault('source_cells',{})
+        if saved:st.success('Borrador recuperado · '+str(saved['at'])[:16].replace('T',' '))
+        # Download a familiar template with the current saved inputs. No extra external connections.
+        st.download_button('Descargar plantilla Levante',template18(p,state,base),file_name=friendly_filename(p,'Herramienta_Levante'),mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='calc13_template_'+key,use_container_width=True)
+        up=st.file_uploader('Importar HC Levante o plantilla completada',type=['xlsx'],key='calc13_input_'+key)
+        source_tag='manual_'+str(p['revision'])
+        if up:
+            try:
+                blob=up.getvalue();digest=hashlib.sha256(blob).hexdigest();cache='lev18_source_'+key
+                old=st.session_state.get(cache)
+                if not old or old['digest']!=digest or old['revision']!=p['revision']:
+                    items,notes=source18(blob,p,state,up.name)
+                    old={'digest':digest,'revision':p['revision'],'records':items,'notes':notes};st.session_state[cache]=old
+                base=copy.deepcopy(old['records']);source_tag=digest[:12]
+                for note in old['notes']:st.caption(note)
+            except (RuleError,ValueError,KeyError,TypeError,zipfile.BadZipFile) as ex:
+                st.error('No se pudo importar: '+str(ex));return
+        # Edit by transposed row, keeping the original familiar lot columns.
+        # Use text columns because each lot contains mixed numeric, date and categorical cells.
+        rows=[]
+        for i,group,label in LEV18_ROWS:
+            if i not in LEV18_INPUT:continue
+            row={'Indicador':group+' · '+label}
+            for r in base:
+                v=r['values'].get(str(i));row[r['values']['8']]=display_input18(i,v)
+            rows.append(row)
+        edkey='lev18_editor_'+key+'_'+str(p['revision'])+'_'+source_tag
+        # Lote columns are editable; source/previous payment observations remain tracked and cannot be silently overwritten.
+        incomplete=any(blank18(r['values'].get(str(i))) for r in base for i in LEV18_REQUIRED)
+        with st.expander('Completar o editar indicadores de entrada',expanded=incomplete):
+            st.caption('Uniformidad de 0 a 100; pesos en kg. Ingresa 0 si no hubo bonos recibidos. Fechas opcionales.')
+            edited=st.data_editor(pd.DataFrame(rows),hide_index=True,use_container_width=True,num_rows='fixed',disabled=['Indicador'],column_config={'Indicador':st.column_config.TextColumn(width='large'),**{r['values']['8']:st.column_config.TextColumn(width='medium') for r in base}},key=edkey,height=min(690,38+35*len(rows)))
+        records=copy.deepcopy(base);errors=[]
+        for r in records:
+            code=r['values']['8'];r.pop('calculated',None);r.pop('preview_calculated',None)
+            for j,i in enumerate(LEV18_INPUT):
+                # The row list is ordered by the original matrix rows.
+                try:
+                    old=normalize_input18(i,r['values'].get(str(i)));shown=edited.iloc[j][code]
+                    v=old if shown==display_input18(i,r['values'].get(str(i))) else normalize_input18(i,shown)
+                    if v!=old:r['source_cells'][str(i)]='Edición manual · '+(r['source_cells'].get(str(i),'sin fuente previa'))
+                    r['values'][str(i)]=v
+                except (RuleError,ValueError,TypeError) as ex:errors.append('Lote '+code+' · '+LEV18_LABEL[i]+': '+str(ex));r['values'][str(i)]=None
+        st.markdown('#### Matriz de evaluación por lote')
+        st.caption('Verde: criterio con importe. Rojo: criterio sin importe o condición no cumplida. Los campos pendientes no se convierten en cero.')
+        st.markdown(matrix_html18(records),unsafe_allow_html=True)
+        for msg in errors:st.warning(msg)
+        # Keep intermediate and calculated information in the journal; no email or closure at this point.
+        if st.button('Guardar borrador de Levante',key='lev18_draft_'+key,disabled=bool(errors),use_container_width=True):
+            perform(lambda:svc.save_draft18(p['id'],p['revision'],records),'Borrador guardado. Puedes volver a esta etapa sin perder los indicadores.')
+        with st.expander('Criterios de pago de Levante'):
+            st.caption('Base máxima S/ 1,000 por lote. Elegibilidad: edad de hembra ≥ 21 semanas, uniformidad mínima 81% en hembras y machos.')
+            st.dataframe([{'Componente':'Uniformidad hembras','Máximo S/':300},{'Componente':'Aves entregadas ≥ 96%','Máximo S/':180},{'Componente':'Peso hembras','Máximo S/':120},{'Componente':'Uniformidad machos','Máximo S/':200},{'Componente':'Peso machos','Máximo S/':200}],hide_index=True,use_container_width=True)
+            st.dataframe([{'Criterio':label,'Desde':f'{float(x):.8%}' if label in ('Peso hembras','Peso machos','Aves entregadas') else float(x),'Monto S/':y} for label,_,_,_,table in LEV18_TABLES for x,y in table],hide_index=True,use_container_width=True)
+            st.caption('Tramos exactos de BUSCARV aproximado en la hoja de criterios. Aves entregadas: S/180 al alcanzar 96%; por debajo, S/0.')
+            st.dataframe([{'Cargo':role,'ROSS':factor,'COBB':BONUS_FACTORS['Levante']['COBB'][role]} for role,factor in BONUS_FACTORS['Levante']['ROSS'].items()],hide_index=True,use_container_width=True)
+            st.dataframe([{'Faltas':str(n) if n<6 else '6 o más','Factor':absence_factor(n)} for n in range(7)],hide_index=True,use_container_width=True)
+        if errors:return
+        issues=[]
+        for r in records:
+            try:levante18(r['values'],r['params'])
+            except RuleError as ex:issues.append('Lote '+r['values']['8']+': '+str(ex))
+        if issues:
+            for msg in issues:st.warning(msg)
+            return
+        try:calc=calculate13(state,p,records)
+        except (RuleError,ValueError,KeyError) as ex:st.error(str(ex));return
+        st.markdown('#### Propuesta y distribución')
+        # Matriz ya mostrada arriba; mostrar resultados económicos sin duplicar toda la tabla.
+        a,b,c=st.columns(3);a.metric('Lotes',len(calc['lots']));b.metric('Trabajadores',len(calc['totals']));c.metric('Propuesta total',f"S/ {calc['net']:,.2f}")
+        if calc['blocked']:
+            for r in calc['lots']:
+                if r['diffs']:st.error('Lote '+r['code']+': '+', '.join(r['diffs']))
+        with st.expander('Pago Levante por trabajador y lote',expanded=True):
+            by={(r['dni'],r['code']):r for r in calc['workers']}
+            st.dataframe([{'DNI':t['dni'],'Nombre':t['name'],'Cargo bono':', '.join(sorted({r['role'] for r in calc['workers'] if r['dni']==t['dni']})),**{r['code']:cents13(by[(t['dni'],r['code'])]['net']) if (t['dni'],r['code']) in by else None for r in calc['lots']},'TOTAL S/':t['net']} for t in calc['totals']],hide_index=True,use_container_width=True)
+        st.download_button('Descargar matriz de cálculo y pago Levante',export_calc13(p,calc),file_name=friendly_filename(p,'Calculo_Levante'),mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='calc13_export_'+key,use_container_width=True)
+        if calc['blocked']:return
+        checkkey=hashlib.sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()[:12]
+        ref=st.text_input('Sustento / referencia de revisión',max_chars=400,key='calc13_ref_'+key+checkkey)
+        ok=st.checkbox('Confirmo el corte, pesos estándar, indicadores, criterios de Levante y pagos anteriores. No existe duplicidad.',key='calc13_ok_'+key+checkkey)
+        if st.button('Registrar cálculo de Levante',type='primary',use_container_width=True,disabled=not ok or not ref.strip(),key='calc13_save_'+key):
+            perform(lambda:svc.submit_calc13(p['id'],p['revision'],records,ref),'Cálculo guardado. Envía el correo y cierra la etapa.')
+
+
     def calculation_step13(p,key):
+        if p['type']==TYPES[0]:return calculation_step18(p,key)
         st.markdown('### 1. Importar herramienta productiva')
         st.caption('Los lotes, participantes y asistencia ya están registrados. Completa únicamente los indicadores productivos y pagos previos; BonoRepro calcula el bono.')
         if p['type']!=TYPES[0]:st.info('Perfil HC: producción acumulada a 41/55 semanas; elegibilidad segunda etapa con tope de edad de 60. Confirma la vigencia antes de registrar.')
@@ -3523,6 +4128,8 @@ elif __name__ == "__main__":
                                 else:tour150('readonly:'+guide_key,'Consultar avance',[step150('Selecciona el bono','Puedes consultar la actividad actual. Solo su perfil responsable o el administrador puede confirmarla.','exp_select')])
                             if p.get('pending_close'):
                                 st.info('Información guardada · pendiente de notificación y cierre.')
+                                if i==4 and p.get('calc13') and personal_enabled() and u['role'] in ('admin','asistente_cg','coordinador_cg','jefe_prod','gh','gg'):
+                                    calculation_summary(p)
                             else:payroll_context148(p,i)
                             if can_do and not p.get('pending_close'):
                                 saved=p.get('reopen_backup',{}).get(str(i))
