@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='3.5'
+VERSION144='3.6'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -156,7 +156,7 @@ def apply(s,e):
             if len(pr['done'])==len(STEPS): pr['status']='Pagado registrado'
         else: pr['observation']={'step':i,'actor':e['actor'],'role':role,'at':e['timestamp'],'evidence':evidence}
     elif kind=='REOPEN':
-        if role not in ('admin','coordinador_cg') or not isinstance(p['step'],int) or not 0<=p['step']<i: raise RuleError('Solo Coordinación o Administración puede devolver una actividad ya realizada.')
+        if (role not in ('admin','coordinador_cg') and not (p.get('return36') is True and 1<=i<=7 and p['step']==i-1 and role==STEPS[i][2])) or not isinstance(p['step'],int) or not 0<=p['step']<i: raise RuleError('Solo Coordinación o Administración puede devolver una actividad ya realizada.')
         pr['done']=pr['done'][:p['step']]; pr['observation']={'step':p['step'],'actor':e['actor'],'role':role,'at':e['timestamp'],'evidence':evidence}
     elif kind in ('CANCEL','NOT_APPLICABLE'):
         if role not in ('admin','coordinador_cg') or i>=8: raise RuleError('Solo Coordinación o Administración puede cerrar sin pago antes de la aprobación registrada.')
@@ -2469,6 +2469,13 @@ def message14(cfg,n,recipients):
         if validated:
             body=body.replace('Neto calculado:', 'Importe validado:').replace('\n\nResultados productivos:\n'+'\n'.join(lines),'\n\nValidación registrada por Producción.')
             if x.get('validation',{}).get('evidence'):body+='\nObservaciones: '+str(x['validation']['evidence'])
+    if n.get('return36'):
+        heading='Bono observado' if actual==STEPS[5][1] else 'Actividad devuelta para corrección'
+        subject=prefix+(n.get('custom_subject') or f"{heading} | {n['farm']} | {n['type']} | {period}")
+        reason=n['reason36'];intro='Hemos revisado la información e identificado observaciones que requieren atención antes de continuar. El expediente no autoriza ningún pago.'
+        warning='<p style="color:#A65A16"><b>PRUEBA — No constituye una notificación oficial.</b></p>' if is_test else ''
+        rich=f'''<html><body style="font-family:Arial;color:#263B52;font-size:14px"><table width="100%" cellpadding="16" cellspacing="0"><tr><td bgcolor="#094780" style="color:white"><b>GRUPO DON POLLO · {h(signature.upper())}</b><h2>{h(heading)}</h2>{h(n['farm'])} · {h(n['type'])} · {h(period)}</td></tr><tr><td>{warning}<p>{h(salute)},</p><p>{h(intro)}</p><p><b>Lotes:</b> {h(', '.join(n['lots']))}</p><h3 style="color:#094780">Observaciones</h3><p style="background:#FFF4E5;padding:12px">{h(reason)}</p><h3 style="color:#094780">Acciones requeridas</h3><p>Revisar las observaciones, corregir la información y remitir nuevamente para revisión.</p><p><b>Actividad devuelta:</b> {h(next_name)}<br><b>Responsable anterior:</b> {h(n['previous36'])}</p>{tracking24()}{link or f'<p><a href="{h(url)}">Acceder a BonoRepro</a></p>'}<p>Saludos cordiales,<br><b>{signature_html}</b></p></td></tr>{footer27}</table></body></html>'''
+        body=warning.replace('<p style="color:#A65A16"><b>','').replace('</b></p>','')+'\n'+salute+',\n\n'+intro+'\nObservaciones: '+reason+'\nActividad devuelta: '+next_name+'\nResponsable anterior: '+n['previous36']+'\nAvance: '+progress+'\n'+url+'\nSaludos cordiales,\n'+signature_text
     rich=uniform_mail34(rich.replace('{footer27}',footer27))
     body=body.rstrip()+'\n\nBonoRepro · Grupo Don Pollo\nUna solución digital de la Gerencia de Planeamiento Estratégico\nAutomatización · Gestión · Trazabilidad'
     from email.utils import format_datetime
@@ -3044,6 +3051,28 @@ def apply(s,e):
         pr['done'].pop();pr['status']='En gestión';pr['revision']=e['revision'];pr['observation']=None
         pr['pending_close']={'record':record,'notice':e['event_id']};pr['reopen_backup'].pop(str(step),None)
         return
+    if kind=='REOPEN' and payload.get('return36') is True:
+        i=len(pr['done']) if pr else -1
+        if not pr or pr['status']!='En gestión' or not 1<=i<=7 or payload.get('step')!=i-1 or e['role'] not in ('admin',STEPS[i][2]) or e['revision']!=pr['revision']+1 or e['farm']!=pr['farm']:
+            raise RuleError('Devolución no autorizada o desactualizada.')
+        if any(n['pid']==pid and n['state'] in ('En envío','Incierto') for n in s.get('notices14',{}).values()):raise RuleError('Resuelve los avisos en envío o inciertos antes de devolver.')
+        mode=mail_policy146(s)['mode']; recipients=edited_recipients(';'.join(payload['to36']),mode)
+        if mode=='prueba' and recipients!=[TEST_EMAIL146]:raise RuleError('En prueba solo se permite el buzón de prueba.')
+        if pr.get('pending_close'):
+            old=pr.pop('pending_close');pr.get('approvals14',{}).pop(str(i),None)
+        previous=pr['done'][i-1]['actor']
+        # Existing reopen path preserves the source data and invalidates downstream approvals.
+        import copy
+        data={k:copy.deepcopy(pr[k]) for k in {2:('participants',),3:('attendance',),4:('calculation','calc13')}.get(i-1,()) if k in pr}
+        for k in ('lot_refs15','approvals14'):
+            if str(i-1) in pr.get(k,{}):data[k]={str(i-1):copy.deepcopy(pr[k][str(i-1)])}
+        backup={'source':e['event_id'],'record':copy.deepcopy(pr['done'][i-1]),'data':data}
+        _apply_close_prev(s,e)
+        pr['reopen_backup']={str(i-1):backup}
+        n=s['notices14'][e['event_id']];n.update(activity=STEPS[i][1],return36=True,reason36=payload['evidence'],previous36=previous,source_role36=STEPS[i][2],process_status146='Observado')
+        n['delivery146']['recipients']=recipients
+        pr['return_notice36']=e['event_id']
+        return
     if kind=='REOPEN' and pr and not pr.get('pending_close'):
         import copy
         step=payload.get('step'); backup=None
@@ -3079,6 +3108,15 @@ def apply(s,e):
 
 _Service_close_prev=Service
 class Service(_Service_close_prev):
+    def return_previous36(self,pid,expected,why,to):
+        def build(s):
+            pr=s['processes'].get(pid)
+            if not pr or pr['revision']!=expected:raise RuleError('Expediente desactualizado.')
+            i=len(pr['done'])
+            if not 1<=i<=7:raise RuleError('Actividad no disponible para devolución.')
+            allow(self.user,pr['farm'],STEPS[i][2])
+            return event('REOPEN',pid,expected+1,self.user,pr['farm'],{'step':i-1,'evidence':clean(why,'Observaciones',500),'return36':True,'to36':edited_recipients(to,mail_policy146(s)['mode'])})
+        return self.store.commit(build)
     def restore_stage_data(self,pid,expected):
         def build(s):
             pr=s['processes'].get(pid)
@@ -5564,6 +5602,26 @@ elif __name__ == "__main__":
                             if p['status']=='Pagado registrado':st.success('Bono finalizado · Pago registrado.')
                             else:st.info('Expediente cerrado: '+p['status']+'.')
                             if p.get('closure'):st.caption('Motivo: '+p['closure']['evidence'])
+                    if can_do and 1<=i<=7:
+                        with st.expander('Observar y devolver actividad anterior'):
+                            st.caption('Devolver a: '+STEPS[i-1][1]+' · '+ROLES[STEPS[i-1][2]]+' · Registrado por: '+p['done'][i-1]['actor'])
+                            mode36=mail_policy146(state)['mode']
+                            with st.form('return36_'+pid+str(p['revision'])):
+                                why36=st.text_area('Observaciones obligatorias',max_chars=500)
+                                to36=st.text_input('Correo del responsable anterior',value=TEST_EMAIL146 if mode36=='prueba' else '',disabled=mode36=='prueba')
+                                ok36=st.checkbox('Confirmo devolver la actividad e invalidar las validaciones posteriores.')
+                                if st.form_submit_button('Registrar observaciones y devolver',type='primary'):
+                                    if not ok36:st.warning('Confirma la devolución.')
+                                    else:perform(lambda:svc.return_previous36(pid,p['revision'],why36,to36),'Observaciones registradas. Envía el aviso pendiente.')
+                    rn36=state.get('notices14',{}).get(p.get('return_notice36'))
+                    if rn36 and rn36['state']!='Cancelado':
+                        with st.expander('Notificación de devolución',expanded=rn36['state']=='Pendiente'):
+                            st.write(rn36['reason36']);st.caption('Estado: '+rn36['state']+' · Para: '+', '.join(notice_delivery146(rn36)['recipients']))
+                            if rn36['state']=='Pendiente' and can_act(u,p['farm'],rn36['source_role36'],STEPS[i][2]):
+                                cfg36=email_config14()
+                                if st.button('Enviar correo de observaciones',key='send_return36_'+rn36['id'],disabled=DEMO or not cfg36.get('enabled')):
+                                    try:mail_feedback21(dispatch14(svc,cfg36,rn36['id'],notice=rn36),'Correo de observaciones')
+                                    except (RuleError,StorageError) as ex:st.error(str(ex))
                     stage_mail_ui(p)
                 elif view=='Consultar':
                     with st.container(key='detail146'):
