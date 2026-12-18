@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='3.7'
+VERSION144='3.7.1'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -2243,7 +2243,7 @@ def uniform_mail34(markup):
     return markup
 
 def message14(cfg,n,recipients):
-    footer27='<tr><td bgcolor="#ED701B" height="3" style="height:3px;font-size:1px;line-height:3px">&nbsp;</td></tr><tr><td align="center" bgcolor="#EAF1F7" style="background-color:#EAF1F7;padding:16px 12px;font-family:Arial,Helvetica,sans-serif;text-align:center"><div style="font-size:14px;font-weight:bold;color:#094780;line-height:20px">BonoRepro · Grupo Don Pollo</div><div style="font-size:11px;color:#52677A;line-height:17px">Una solución digital de la Gerencia de Planeamiento Estratégico</div><div style="font-size:11px;color:#52677A;line-height:17px">Automatización · Gestión · Trazabilidad</div></td></tr>'
+    footer27='<tr><td bgcolor="#ED701B" height="3" style="padding:0;height:3px;font-size:1px;line-height:3px;mso-line-height-rule:exactly">&nbsp;</td></tr><tr><td align="center" bgcolor="#EAF1F7" style="background-color:#EAF1F7;padding:0;font-family:Arial,Helvetica,sans-serif;text-align:center"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" style="padding:10px 12px 0;font-family:Arial,Helvetica,sans-serif;font-size:14px;font-weight:bold;color:#094780;line-height:18px;mso-line-height-rule:exactly">BonoRepro · Grupo Don Pollo</td></tr><tr><td align="center" style="padding:0 12px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#52677A;line-height:15px;mso-line-height-rule:exactly">Una solución digital de la Gerencia de Planeamiento Estratégico</td></tr><tr><td align="center" style="padding:0 12px 10px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#52677A;line-height:15px;mso-line-height-rule:exactly">Automatización · Gestión · Trazabilidad</td></tr></table></td></tr>'
     sender=cfg.get('sender','');url='https://bonorepro-4s7fylywqbewknuzyzpbgt.streamlit.app/#linea-de-tiempo-de-bonos'
     if not email14_valid(sender):raise RuleError('Remitente inválido.')
     if list(recipients)!=route14(cfg,n):raise RuleError('La lista de destinatarios no coincide con el modo guardado.')
