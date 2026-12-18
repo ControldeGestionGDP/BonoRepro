@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='3.0'
+VERSION144='3.1'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -440,7 +440,7 @@ def validate_attendance(s,pr,rows,start,end):
     for i,r in enumerate(rows,2):
         code=dni(r.get('dni'),known={k[0] for k in expected});key=(code,r.get('lot'))
         if key not in allowed or key in seen:raise RuleError(f'Fila {i}: DNI/lote ajeno o duplicado.')
-        seen.add(key); f=numeric(r.get('faltas'),'Faltas computables',744,True);suggest,refs=suggested_absences(s,code,start,end);note=text(r.get('note'))
+        seen.add(key); raw_f=r.get('faltas'); f=numeric(0 if raw_f is None or (isinstance(raw_f,str) and not raw_f.strip()) else raw_f,'Faltas computables',744,True);suggest,refs=suggested_absences(s,code,start,end);note=text(r.get('note'))
         if len(note)>250:raise RuleError('Sustento máximo 250 caracteres.')
         if (suggest is None or f!=suggest) and not note:note='Faltas verificadas por Gestión Humana en matriz de asistencia.'
         out.append({'dni':code,'lot':key[1],'faltas':f,'note':note,'suggested':suggest,'payroll_revisions':refs})
@@ -1744,8 +1744,8 @@ def matrix13(kind,pr,s,period='',start='',end='',filled=False,blank=False,draft_
          '3. Escribe la participación como porcentaje de Excel, por ejemplo 75%. Deja en blanco o cero los lotes donde no participó.',
          '4. Guarda el archivo .xlsx y súbelo al mismo expediente.'] if ispart else
         ['1. Revisa los trabajadores y el periodo de evaluación. No cambies los DNI, lotes, encabezados ni la hoja Control.',
-         '2. Completa las faltas injustificadas verificadas en las celdas naranjas. Escribe 0 si no hubo faltas.',
-         '3. Los porcentajes son de referencia. No supongas cero si no has verificado la asistencia.',
+         '2. Completa las faltas injustificadas verificadas en las celdas naranjas. Las celdas vacías se interpretan como 0 faltas.',
+         '3. Los porcentajes son de referencia. Verifica la asistencia antes de confirmar; las celdas vacías equivalen a cero faltas.',
          '4. Guarda el archivo .xlsx y súbelo al mismo expediente.'])
     for line in instructions:
         info.append([line]);info.cell(info.max_row,1).alignment=Alignment(wrap_text=True);info.row_dimensions[info.max_row].height=32
@@ -1795,7 +1795,7 @@ def parse_matrix13(blob,kind,pr,s,period='',start='',end=''):
                     seen.add((d,l));out.append({'dni':d,'role':role,'lot':l,'galpon':'','pct':float(pct)})
                 else:
                     v=vals[2+len(codes)+j];note='';active=(d,l) in expected
-                    if v in (None,''):raise RuleError(f'Fila {i}: falta asistencia para DNI {d}, lote {codes[j]}. Ingresa 0 si corresponde.')
+                    if v is None or (isinstance(v,str) and not v.strip()):v=0
                     if d not in known:raise RuleError(f'Fila {i}: DNI ajeno al expediente.')
                     if (d,l) in seen:raise RuleError('DNI/lote duplicado en asistencia.')
                     seen.add((d,l));out.append({'dni':d,'lot':l,'faltas':v,'note':note})
@@ -4029,7 +4029,7 @@ elif __name__ == "__main__":
             if not has_payroll:return [('Requisito: planilla','Gestión Humana debe importar una planilla autorizada. Si no tienes permiso, solicita su carga antes de continuar.','[data-testid="stExpander"]:has('+key150('br147_payroll')+')')]
             return [step150('Planilla de referencia','Elige el periodo de planilla autorizado para identificar a los trabajadores.','part_period_'),step150('Descargar participantes','El formato contiene DNI, nombres, cargos y una columna por lote. Completa cargo de bono y porcentajes; deja en blanco los lotes donde no participó.','dpart_'),step150('Subir participantes','Carga el libro completado; revisa que todas las asignaciones sean válidas.','upart_'),('Confirmar participantes','Revisa las asignaciones importadas, marca la confirmación y registra participantes. Si no ves la confirmación, corrige o carga el archivo primero.',fallback150('sp_','upart_')+','+key150('cp_'))]
         if i==3:
-            return [step150('Intervalo de evaluación','Define el mes inicial y final del periodo real de asistencia.','att_start_','att_end_'),step150('Descargar asistencia','La matriz ya incluye participantes y faltas sugeridas. Completa faltas confirmadas y sustento de las diferencias; nunca supongas cero si falta información.','datt_'),step150('Subir asistencia','Guarda y sube el Excel completado. Revisa los registros y corrige cualquier observación.','uatt_'),('Confirmar asistencia','Una vez revisadas las faltas reales y sus sustentos, marca la confirmación y registra la actividad.',fallback150('sa_','uatt_')+','+key150('ca_'))]
+            return [step150('Intervalo de evaluación','Define el mes inicial y final del periodo real de asistencia.','att_start_','att_end_'),step150('Descargar asistencia','La matriz ya incluye participantes y faltas sugeridas. Completa las faltas verificadas; las celdas vacías equivalen a cero.','datt_'),step150('Subir asistencia','Guarda y sube el Excel completado. Revisa los registros y corrige cualquier observación.','uatt_'),('Confirmar asistencia','Una vez revisadas las faltas reales y sus sustentos, marca la confirmación y registra la actividad.',fallback150('sa_','uatt_')+','+key150('ca_'))]
         if i==4:
             return [step150('Excel original de cálculo','Descarga la plantilla de indicadores, complétala y súbela. También puedes importar un HC como fuente de datos.','calc13_input_'),('Verificar lotes y columnas','Si aparecen varias columnas para un lote, elige la correspondiente. Revisa los indicadores y la propuesta calculada.',key150('calc13_col_')+','+key150('calc13_pay_')+','+fallback150('calc13_ref_','calc13_input_')),('Registrar propuesta calculada','Ingresa la referencia, confirma los criterios y pagos previos y registra la propuesta si las validaciones son correctas.',fallback150('calc13_save_','calc13_input_')+','+key150('calc13_ref_')+','+key150('calc13_ok_'))]
         name={5:'Validar bono',6:'Dar conformidad al bono',7:'Aprobar incentivo',8:'Registrar pago'}[i]
@@ -5120,7 +5120,7 @@ elif __name__ == "__main__":
                 roles=roles_by_dni[dni]
                 row['Cargo bono']=next(iter(roles)) if len(roles)==1 else ' · '.join(f'{role} ({", ".join(dict.fromkeys(codes))})' for role,codes in roles.items())
             st.dataframe(list(matrix.values()),hide_index=True,use_container_width=True,column_config={c:st.column_config.NumberColumn(c,format='%.2f%%') for c in pct_cols})
-            st.caption('Define el intervalo real de asistencia. Completa las faltas verificadas en el Excel; la planilla de participantes no acredita faltas de otros meses.')
+            st.caption('Define el intervalo real de asistencia. Completa las faltas verificadas en el Excel. Las celdas vacías se consideran 0 faltas; verifica el periodo antes de confirmar.')
             a,b=st.columns(2);start=a.text_input('Mes inicial (AAAA-MM)',p['period'],key='att_start_'+key);end=b.text_input('Mes final (AAAA-MM)',p['period'],key='att_end_'+key)
             try:months=month_range(start,end)
             except RuleError as ex:st.error(str(ex));return
