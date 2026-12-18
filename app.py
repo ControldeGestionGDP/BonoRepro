@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='2.9'
+VERSION144='3.0'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -1766,11 +1766,15 @@ def parse_matrix13(blob,kind,pr,s,period='',start='',end=''):
         meta={r[0]:r[1] for r in w['Control'].iter_rows(max_col=2,values_only=True) if r[0] is not None}
         if meta.get('Formato')=='RT11':return _parse12(blob,kind,pr,s,period,start,end)
         ispart=kind=='Participantes';version=master_latest(s,period)['revision'] if ispart else pr['participants']['revision']
+        if not ispart and meta.get('Formato')=='BR30':
+            if meta.get('Expediente')!=pr['id'] or meta.get('Version fuente')!=version or meta.get('Tipo')!='Asistencia':raise RuleError('Formato de participantes desactualizado o de otro expediente.')
+            meta={'Expediente':pr['id'],'Revision':pr['revision'],'Tipo':kind,'Periodo maestro':period or None,'Version fuente':version,'Inicio':start or None,'Fin':end or None,'Formato':'BR13'}
         if meta!={'Expediente':pr['id'],'Revision':pr['revision'],'Tipo':kind,'Periodo maestro':period or None,'Version fuente':version,'Inicio':start or None,'Fin':end or None,'Formato':'BR13'}:raise RuleError('Formato desactualizado o de otro expediente.')
         codes=[s['lots'][k]['code'] for k in pr['lots']];headers=['DNI','NOMBRE','CARGO PLANILLA','CARGO BONO',*[f'% Lote {c}' for c in codes]] if ispart else ['DNI','NOMBRE',*[f'% Lote {c}' for c in codes],*[f'Faltas injustificadas {c}' for c in codes]]
         it=w[kind].iter_rows();head=[c.value for c in next(it,())]
         if not ispart and '% Participación' in head:head=[c.value for c in next(it,())]
-        if head!=headers:raise RuleError('Encabezados modificados.')
+        extra_cargo=not ispart and head==headers+['CARGO BONO']
+        if head!=headers and not extra_cargo:raise RuleError('Encabezados modificados.')
         known=master_index(s,period) if ispart else {r['dni'] for r in pr['participants']['rows']};out=[];seen=set();expected={(r['dni'],r['lot']) for r in pr.get('participants',{}).get('rows',[])}
         for i,c in enumerate(it,2):
             if i>1001:raise RuleError('Formato demasiado extenso.')
@@ -2116,6 +2120,42 @@ def enabled_subject28(n):
     stage={TYPES[1]:'Producción I',TYPES[2]:'Producción II'}.get(n['type'],n['type'])
     return f"Lotes habilitados para bonos | {n['farm']} | {stage} | {mail_period146(n['period'])}"
 
+def participants_notice30(n):
+    return n.get('activity')==STEPS[2][1] and n.get('action') in ('Actividad completada','Actividad validada','Rectificación registrada')
+
+def participants_subject30(n):
+    return f"Participantes confirmados | {n['farm']} | {n['type']} | {mail_period146(n['period'])}"
+
+def participants_intro30(n):
+    return f"{greeting26()},\n\nSe ha concluido el registro de participantes y sus porcentajes de participación por lote de {n['farm']}. Se adjunta la relación consolidada del personal para continuar con la validación de asistencia."
+
+def participants_package30(state,n,user):
+    from openpyxl import load_workbook
+    from openpyxl.styles import Protection, Font, PatternFill
+    pr=state['processes'].get(n['pid'])
+    if not pr or not can_act(user,pr['farm'],STEPS[2][2]):raise RuleError('Sin permiso para adjuntar participantes.')
+    if len(pr['done'])!=2 or (pr.get('pending_close') or {}).get('notice')!=n['id']:raise RuleError('El aviso no corresponde a los participantes vigentes.')
+    source=pr.get('participants')
+    if not source:raise RuleError('Confirma los participantes primero.')
+    rows=source['rows'];codes=[state['lots'][k]['code'] for k in pr['lots']]
+    w=load_workbook(io.BytesIO(matrix13('Asistencia',pr,state)))
+    sh=w['Asistencia'];meta=w['Control'];roles={}
+    for r in rows:roles.setdefault(r['dni'],set()).add(r['role'])
+    for row in meta:
+        if row[0].value=='Formato':row[1].value='BR30'
+    j=sh.max_column+1;sh.cell(2,j,'CARGO BONO');sh.cell(2,j).font=Font(bold=True,color='FFFFFF');sh.cell(2,j).fill=PatternFill('solid',fgColor='094780')
+    from openpyxl.utils import get_column_letter
+    sh.column_dimensions[get_column_letter(j)].width=35
+    for i in range(3,sh.max_row+1):
+        sh.cell(i,j,', '.join(sorted(roles.get(sh.cell(i,1).value,set())))).data_type='s'
+        for col in range(3+len(codes),3+2*len(codes)):sh.cell(i,col).protection=Protection(locked=False)
+    sh.protection.sheet=True;sh.protection.autoFilter=False
+    w['Instrucciones'].append(['Selecciona el periodo de evaluación correcto en BonoRepro antes de importar. Este archivo conserva la versión de participantes confirmada.'])
+    buf=io.BytesIO();w.save(buf);w.close();blob=buf.getvalue()
+    if len(blob)>2_000_000:raise RuleError('El Excel supera el límite de 2 MB.')
+    summary={'count':len(roles),'by_lot':[(c,len({r['dni'] for r in rows if r['lot']==k and r['pct']>0})) for k,c in zip(pr['lots'],codes)]}
+    return [(friendly_filename(pr,'Participantes_Asistencia'),blob)],summary
+
 def message14(cfg,n,recipients):
     footer27='<tr><td bgcolor="#ED701B" height="3" style="height:3px;font-size:1px;line-height:3px">&nbsp;</td></tr><tr><td align="center" bgcolor="#EAF1F7" style="background-color:#EAF1F7;padding:16px 12px;font-family:Arial,Helvetica,sans-serif;text-align:center"><div style="font-size:14px;font-weight:bold;color:#094780;line-height:20px">BonoRepro · Grupo Don Pollo</div><div style="font-size:11px;color:#52677A;line-height:17px">Una solución digital de la Gerencia de Planeamiento Estratégico</div><div style="font-size:11px;color:#52677A;line-height:17px">Automatización · Gestión · Trazabilidad</div></td></tr>'
     sender=cfg.get('sender','');url='https://bonorepro-4s7fylywqbewknuzyzpbgt.streamlit.app/#linea-de-tiempo-de-bonos'
@@ -2290,6 +2330,15 @@ def message14(cfg,n,recipients):
             body=body.replace('Lotes confirmados:', 'Lotes habilitados:').replace('Gerencia de Producción\nÁrea de Reproductoras',signature_text)
 
         body=body.replace('\n\nSaludos cordiales,',f'\n\nAcceder a BonoRepro: {url}\n\nSaludos cordiales,',1)
+    if participants_notice30(n) and n.get('participants30'):
+        x=n['participants30'];subject=prefix+(n.get('custom_subject') or participants_subject30(n));note=refresh_greeting26(n.get('custom_note',participants_intro30(n)),salute)
+        filename=n['attachments'][0][0];warning='<p style="color:#A65A16;font-weight:bold">PRUEBA — No constituye una notificación oficial.</p>' if is_test else ''
+        lot_rows=[];codes=list(n['lots'])
+        for i in range(0,len(codes),3):
+            lot_rows.append('<tr>'+''.join(f'<td align="center" width="33%" bgcolor="#FFFFFF" style="padding:6px;border:1px solid #DFE8F2;color:#094780;font-weight:bold"><span style="color:#12846B">✓</span> {h(c)}</td>' for c in codes[i:i+3])+'<td></td>'*(3-len(codes[i:i+3]))+'</tr>')
+        bars=''.join(f'<tr><td width="80" style="padding:6px">Lote {h(c)}</td><td><table width="100%" cellspacing="0" cellpadding="0"><tr><td width="{round(v/max(1,x["count"])*100)}%" bgcolor="#094780" height="9" style="font-size:1px">&nbsp;</td><td bgcolor="#E2E8F0" height="9" style="font-size:1px">&nbsp;</td></tr></table></td><td align="right" width="40">{v}</td></tr>' for c,v in x['by_lot'])
+        rich=f'''<html><body style="margin:0;background:#F1F5F9;font-family:Arial;color:#263B52"><table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center"><table width="100%" style="max-width:850px;background:white" cellspacing="0" cellpadding="0"><tr><td bgcolor="#094780" style="padding:24px;color:white"><div style="font-size:11px">GRUPO DON POLLO · GERENCIA DE PRODUCCIÓN</div><div style="font-size:26px;font-weight:bold">Participantes confirmados</div><div>Bono de reproductoras</div><div style="font-size:13px;color:#DCE8F4">{h(n['farm'])} | {h(n['type'])} | {h(period)}</div></td></tr><tr><td bgcolor="#ED701B" height="3"></td></tr><tr><td style="padding:24px;font-size:14px;line-height:1.5">{warning}<p>{_html.escape(note).replace(chr(10),'<br>')}</p><table width="100%" bgcolor="#F1F5F9" cellpadding="10"><tr><td>Participantes registrados<br><b style="font-size:27px;color:#094780">{x['count']}</b></td><td>Lotes comprendidos<br><b style="font-size:27px;color:#094780">{len(codes)}</b></td></tr><tr><td colspan="2"><table width="100%" cellspacing="4">{''.join(lot_rows)}</table></td></tr></table><h3 style="color:#094780;font-size:16px">Distribución de participantes por lote</h3><table width="100%">{bars}</table><p style="font-size:12px;color:#52677A">Un trabajador puede participar en más de un lote. Se cuentan participaciones mayores a cero por lote.</p><table width="100%" cellpadding="12" style="border:1px solid #DFE8F2"><tr><td><b style="color:#094780">Relación de participantes</b><br>{x['count']} trabajadores · {len(codes)} lotes · Excel adjunto<br>{h(filename)}</td></tr></table>{tracking_html24}{link}<p>Saludos cordiales,<br><b>Gerencia de Producción</b><br>Área de Reproductoras</p></td></tr>{footer27}</table></td></tr></table></body></html>'''
+        body=('PRUEBA — No constituye una notificación oficial.\n\n' if is_test else '')+note+f'\n\nParticipantes registrados: {x["count"]}\nLotes: {", ".join(codes)}\n'+ '\n'.join(f'Lote {c}: {v}' for c,v in x['by_lot'])+f'\nExcel adjunto: {filename}\nAvance: {progress} ({pct})\nAcciones requeridas: Revisar asistencia y registrar faltas injustificadas.\nResponsable: Gerencia de Gestión Humana\nFecha programada: {planned}\nAcceder a BonoRepro: {url}\n\nSaludos cordiales,\nGerencia de Producción\nÁrea de Reproductoras'
     rich=rich.replace('{footer27}',footer27)
     body=body.rstrip()+'\n\nBonoRepro · Grupo Don Pollo\nUna solución digital de la Gerencia de Planeamiento Estratégico\nAutomatización · Gestión · Trazabilidad'
     from email.utils import format_datetime
@@ -2434,11 +2483,13 @@ def dispatch14(svc,cfg,nid,admin_only=False,transport=send14,notice=None):
     if cfg.get('enabled') is not True:raise RuleError('Correo desactivado en Secrets.')
     n=notice if notice is not None else svc.state()['notices14'].get(nid)
     if not n or n['id']!=nid or n['state']!='Pendiente':raise RuleError('Aviso no pendiente.')
-    if paid_notice1911(n) or payment_notice198(n) or executive_notice193(n) or calculation_notice191(n):
+    if paid_notice1911(n) or payment_notice198(n) or executive_notice193(n) or calculation_notice191(n) or participants_notice30(n):
         current=svc.state(); actual=current['notices14'].get(nid)
         if not actual or actual['revision']!=n['revision'] or actual['state']!='Pendiente':raise RuleError('Aviso desactualizado.')
         if paid_notice1911(actual) or executive_notice193(actual) or payment_notice198(actual):
             attachments,summary=executive_package193(current,actual,svc.user);n={**n,'attachments':attachments,'executive193':summary,'edited147':True}
+        elif participants_notice30(actual):
+            attachments,summary=participants_package30(current,actual,svc.user);n={**n,'attachments':attachments,'participants30':summary,'edited147':True}
         else:n={**n,'attachments':calculation_attachment191(current,actual,svc.user),'edited147':True}
         recipients_check=route14(cfg,n)+n.get('cc',[])
         if any(not email14_valid(a) or not a.lower().endswith('@donpollo.pe') for a in recipients_check):raise RuleError('El Excel contiene datos personales: solo destinatarios corporativos.')
@@ -4233,11 +4284,13 @@ elif __name__ == "__main__":
             raw=st.text_area('Para (correos corporativos)',value='; '.join(d['recipients']),key='mail_to_'+nid)
             raw_cc=st.text_area('CC (con copia)',key='mail_cc_'+nid,placeholder='correo@donpollo.pe; otro@donpollo.pe')
             if mode=='prueba':st.caption('Prueba: asunto [PRUEBA]. En Cálculo del bono se adjunta el Excel real; verifica los destinatarios corporativos.')
-            subject=st.text_input('Asunto',value=(closure_subject23(n) if closure_notice23(n) else enabled_subject28(n) if enabled_notice28(n) else f"Bono pagado | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if paid_notice1911(n) else f"Autorización de pago de bono | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if payment_notice198(n) else f"Solicitud de aprobación de bono | {n['farm']} | {mail_period146(n['period'])}" if executive_notice193(n) else f"BonoRepro | {'Rectificación · ' if n.get('action')=='Rectificación registrada' else ''}{n['activity']} | {n['farm']} | {mail_period146(n['period'])}"),max_chars=180,key='mail_sub_'+nid)
+            subject=st.text_input('Asunto',value=(closure_subject23(n) if closure_notice23(n) else enabled_subject28(n) if enabled_notice28(n) else participants_subject30(n) if participants_notice30(n) else f"Bono pagado | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if paid_notice1911(n) else f"Autorización de pago de bono | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if payment_notice198(n) else f"Solicitud de aprobación de bono | {n['farm']} | {mail_period146(n['period'])}" if executive_notice193(n) else f"BonoRepro | {'Rectificación · ' if n.get('action')=='Rectificación registrada' else ''}{n['activity']} | {n['farm']} | {mail_period146(n['period'])}"),max_chars=180,key='mail_sub_'+nid)
             if closure_notice23(n):
                 note=st.text_area('Mensaje del correo (editable)',value=closure_intro23(n),max_chars=4000,height=150,key='mail_closure23_'+nid)
             elif enabled_notice28(n):
                 note=st.text_area('Mensaje del correo (editable)',value=enabled_intro28(n),max_chars=4000,height=150,key='mail_enabled28_'+nid)
+            elif participants_notice30(n):
+                note=st.text_area('Mensaje del correo (editable)',value=participants_intro30(n),max_chars=4000,height=150,key='mail_part30_'+nid)
             elif paid_notice1911(n):
                 note=st.text_area('Mensaje del correo (editable)',value=paid_intro1911(n),max_chars=4000,height=180,key='mail_paid1911_'+nid)
             elif payment_notice198(n):
@@ -4248,8 +4301,15 @@ elif __name__ == "__main__":
                 note=st.text_area('Mensaje adicional',max_chars=1000,key='mail_note_'+nid)
             attachments=[]
             step=next((j for j,v in enumerate(STEPS) if v[1]==n['activity']),-1)
-            summary=None
-            if paid_notice1911(n) or executive_notice193(n) or payment_notice198(n):
+            summary=None;part_summary=None
+            if participants_notice30(n):
+                try:
+                    if not personal_enabled():raise RuleError('Habilita el tratamiento de datos personales.')
+                    attachments,part_summary=participants_package30(state,n,u)
+                    st.download_button('Descargar formato de asistencia adjunto',attachments[0][1],attachments[0][0],key='mail_download_'+nid)
+                except RuleError as ex:st.warning(str(ex));return
+                except Exception:st.error('No se pudo generar el Excel de participantes.');return
+            elif paid_notice1911(n) or executive_notice193(n) or payment_notice198(n):
                 try:
                     if not personal_enabled():raise RuleError('Habilita el tratamiento de datos personales.')
                     attachments,summary=executive_package193(state,n,u)
@@ -4278,7 +4338,7 @@ elif __name__ == "__main__":
                 cc=edited_cc(raw_cc,recipients)
                 if not subject.strip() or '\n' in subject or '\r' in subject:raise RuleError('Asunto inválido.')
                 if sum(len(b) for _,b in attachments)>2_000_000:raise RuleError('Adjuntos superiores a 2 MB.')
-                draft={**n,'delivery146':{**d,'recipients':recipients},'edited147':True,'cc':cc,'custom_subject':subject.strip(),'custom_note':note,'attachments':attachments,'executive193':summary}
+                draft={**n,'delivery146':{**d,'recipients':recipients},'edited147':True,'cc':cc,'custom_subject':subject.strip(),'custom_note':note,'attachments':attachments,'executive193':summary,'participants30':part_summary}
                 if st.checkbox('Vista previa del correo',key='mail_preview_'+nid):
                     import streamlit.components.v1 as components
                     _,markup=message14({**cfg,'sender':cfg.get('sender') or TEST_EMAIL146},draft,recipients);components.html(markup,height=750,scrolling=True)
