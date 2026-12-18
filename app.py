@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='2.1'
+VERSION144='2.2'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -2103,6 +2103,12 @@ def message14(cfg,n,recipients):
     progress=f'{completed}/9' if isinstance(completed,int) and 0<=completed<=9 else '—'
     pct=f'{round(completed/9*100)}%' if isinstance(completed,int) and 0<=completed<=9 else '—'
     actual=n.get('activity') or n['action'];closed=n.get('next')=='Proceso cerrado'
+    # Signature follows the completed activity, not the next recipient.
+    areas=('Gerencia de Producción','Gerencia de Planeamiento Estratégico','Gerencia de Producción','Gerencia de Gestión Humana','Gerencia de Planeamiento Estratégico','Gerencia de Producción','Gerencia de Planeamiento Estratégico','Gerencia General','Gerencia de Gestión Humana')
+    signature=next((areas[i] for i,step in enumerate(STEPS) if step[1]==actual),'Gerencia de Planeamiento Estratégico')
+    subarea='Área de Reproductoras' if actual==STEPS[0][1] else ''
+    signature_html=h(signature)+('<br>'+h(subarea) if subarea else '')
+    signature_text=signature+('\n'+subarea if subarea else '')
     status=n.get('process_status146') or ('Cerrado' if closed else 'En gestión')
     next_name='Sin actividades pendientes' if closed else n['next']
     responsible='—' if closed else ROLES[n['role']]
@@ -2139,7 +2145,7 @@ def message14(cfg,n,recipients):
           "<table role='presentation' width='800' cellpadding='0' cellspacing='0' bgcolor='#FFFFFF' style='width:100%;max-width:800px;background-color:#FFFFFF;border-collapse:collapse'>"
           "<tr><td bgcolor='#193C61' style='background-color:#193C61;padding:25px 28px;color:#FFFFFF;text-align:left'>"
           "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' style='border-collapse:collapse'>"
-          "<tr><td style='font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:16px;letter-spacing:.6px;color:#D0DFEE;font-weight:700;text-align:left'>GRUPO DON POLLO | GERENCIA DE PLANEAMIENTO ESTRATÉGICO</td></tr>"
+          f"<tr><td style='font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:16px;letter-spacing:.6px;color:#D0DFEE;font-weight:700;text-align:left'>GRUPO DON POLLO | {h(signature.upper())}</td></tr>"
           "<tr><td style='padding-top:10px;font-size:25px;line-height:32px;font-weight:800;color:#FFFFFF;text-align:left'>Bonos de reproductoras</td></tr>"
           f"<tr><td style='padding-top:6px;font-size:18px;line-height:25px;font-weight:700;color:#FFFFFF;text-align:left'>{h(n['action'])}</td></tr>"
           f"<tr><td style='padding-top:8px;font-size:13px;line-height:19px;color:#DCE8F4;text-align:left'>{h(n['farm'])} &nbsp;·&nbsp; {h(period)} &nbsp;·&nbsp; {h(n['type'])}</td></tr>"
@@ -2152,9 +2158,9 @@ def message14(cfg,n,recipients):
           f"<tr><td bgcolor='#EAF3FC' style='background-color:#EAF3FC;border-left:3px solid #0D71B5;padding:13px 14px;color:#17365D;font-size:13px;line-height:1.65;text-align:left'>{next_block}</td></tr></table>"
           "<p style='font-size:16px;font-weight:800;color:#193C61;margin:22px 0 10px'>Detalle del registro</p>"
           "<table width='100%' cellpadding='0' cellspacing='0' style='border-collapse:collapse;table-layout:fixed;font-family:Arial,Helvetica,sans-serif'><thead><tr><th width='32%' bgcolor='#19385E' style='background-color:#19385E;color:#FFFFFF;padding:10px 12px;font-size:12px;text-align:left'>Concepto</th><th width='68%' bgcolor='#19385E' style='background-color:#19385E;color:#FFFFFF;padding:10px 12px;font-size:12px;text-align:left'>Detalle</th></tr></thead><tbody>"+''.join(rows)+"</tbody></table>"+link+
-          "<p style='font-size:13px;line-height:1.6;color:#263B52;margin:22px 0 0'>Saludos cordiales,<br><b>Gerencia de Planeamiento Estratégico</b></p>"
+          f"<p style='font-size:13px;line-height:1.6;color:#263B52;margin:22px 0 0'>Saludos cordiales,<br><b>{signature_html}</b></p>"
           "</td></tr><tr><td align='center' bgcolor='#E8F0F7' style='background-color:#E8F0F7;padding:16px;color:#5B728A;font-size:11px'>Notificación automatizada | BonoRepro · Grupo Don Pollo</td></tr></table></td></tr></table></body></html>")
-    body=(('PRUEBA · '+('Datos ficticios. ' if is_sample else '')+'No constituye una notificación oficial.\n\n') if is_test else '')+intro+'\n\n'+f'Avance: {progress} ({pct})\nEstado: {status}\nSiguiente actividad: {next_name}\nResponsable: {responsible}\nFecha prevista: {planned}\n\n'+'\n'.join(f'{k}: {v}' for k,v in fields)+(f'\n\n{url}' if url else '')+'\n\nGerencia de Planeamiento Estratégico | Grupo Don Pollo'
+    body=(('PRUEBA · '+('Datos ficticios. ' if is_sample else '')+'No constituye una notificación oficial.\n\n') if is_test else '')+intro+'\n\n'+f'Avance: {progress} ({pct})\nEstado: {status}\nSiguiente actividad: {next_name}\nResponsable: {responsible}\nFecha prevista: {planned}\n\n'+'\n'.join(f'{k}: {v}' for k,v in fields)+(f'\n\n{url}' if url else '')+'\n\nSaludos cordiales,\n'+signature_text+'\nGrupo Don Pollo'
     if n.get('executive193') and not payment_notice198(n):
         x=n['executive193'];money=lambda v:f'S/ {v:,.2f}'
         subject=prefix+(n.get('custom_subject') or f"Solicitud de aprobación de bono | {n['farm']} | {period}")
