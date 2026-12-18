@@ -1,4 +1,4 @@
-"""BonoRepro V2.7 | gestión por lote, aprobaciones y avisos corporativos.
+"""BonoRepro V3.3 | gestión por lote, aprobaciones y avisos corporativos.
 El diario es la única fuente de verdad. No se modifica ni borra el historial.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='3.2'
+VERSION144='3.3'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -2397,6 +2397,33 @@ def message14(cfg,n,recipients):
         data=''.join('<tr>'+''.join(f'<td style="padding:7px;border-bottom:1px solid #DFE8F2">{h(v)}</td>' for v in r)+'</tr>' for r in x['by_lot'])
         rich=f'''<html><body style="margin:0;background:#F1F5F9;font-family:Arial;color:#263B52"><table width="100%"><tr><td align="center"><table width="100%" style="max-width:850px;background:white" cellspacing="0" cellpadding="0"><tr><td bgcolor="#094780" style="padding:24px;color:white"><div style="font-size:11px">GRUPO DON POLLO · GERENCIA DE GESTIÓN HUMANA</div><div style="font-size:26px;font-weight:bold">Asistencia confirmada</div><div>Bono de reproductoras</div><div style="font-size:13px;color:#DCE8F4">{h(n['farm'])} | {h(n['type'])} | {h(period)}</div></td></tr><tr><td bgcolor="#ED701B" height="3"></td></tr><tr><td style="padding:24px;font-size:14px;line-height:1.5">{warning}<p>{_html.escape(note).replace(chr(10),'<br>')}</p><table width="100%" bgcolor="#F1F5F9" cellspacing="0"><tr>{metrics}</tr></table><h3 style="color:#094780;font-size:16px">Distribución de asistencia</h3><p>Personal sin faltas injustificadas: <b>{percent}%</b></p><table width="100%" cellspacing="0" cellpadding="0"><tr><td bgcolor="#12846B" width="{percent}%" height="10"></td><td bgcolor="#ED701B" width="{100-percent}%" height="10"></td></tr></table><p style="font-size:12px">{x['without']} sin faltas · {x['with']} con faltas</p><h3 style="color:#094780;font-size:16px">Resultados por lote</h3><table width="100%" cellspacing="0"><tr bgcolor="#094780" style="color:white"><th>Lote</th><th>Participantes</th><th>Con faltas</th><th>Faltas</th></tr>{data}</table><p style="font-size:12px;color:#52677A">Se consideran faltas en lotes con participación positiva. Un trabajador puede participar en varios lotes.</p><table width="100%" cellpadding="10" style="border:1px solid #DFE8F2"><tr><td><b style="color:#094780">Consolidado de asistencia validada</b><br>{h(filename)}</td></tr></table>{tracking_html24}{link}<p>Saludos cordiales,<br><b>Gerencia de Gestión Humana</b></p></td></tr>{footer27}</table></td></tr></table></body></html>'''
         body=('PRUEBA — No constituye una notificación oficial.\n\n' if is_test else '')+note+f"\n\nTrabajadores: {x['count']} | Sin faltas: {x['without']} | Con faltas: {x['with']} | Faltas por lote: {x['total']}\nExcel: {filename}\nAvance: {progress} ({pct})\nResponsable: Gerencia de Planeamiento Estratégico\nFecha programada: {planned}\nAcceder a BonoRepro: {url}\n\nSaludos cordiales,\nGerencia de Gestión Humana"
+    if calculation_notice191(n) and n.get('calculation33'):
+        x=n['calculation33'];subject=prefix+(n.get('custom_subject') or calculation_subject33(n))
+        note=refresh_greeting26(n.get('custom_note',calculation_intro33(n)),salute);filename=n['attachments'][0][0]
+        heading='Cálculo del bono rectificado' if n.get('action')=='Rectificación registrada' else 'Cálculo del bono finalizado'
+        warning='<p style="color:#A65A16;font-weight:bold">PRUEBA — No autoriza ningún pago.</p>' if is_test else ''
+        money=lambda v:f'S/ {v:,.2f}'
+        def fmt33(v,f):
+            if f=='money':return money(v)
+            if f=='num':return f'{float(v):,.2f}%'
+            if f=='pct':return f'{float(v)*100:,.2f}%'
+            return str(v)
+        def section33(title):return f'<h3 style="color:#094780;font-size:16px;margin:23px 0 9px">{h(title)}</h3>'
+        def heads33(labels):return '<tr bgcolor="#094780" style="color:white">'+''.join(f'<th align="left" style="font-size:11px;line-height:15px;padding:8px 5px">{h(label)}</th>' for label in labels)+'</tr>'
+        prod_rows=''.join('<tr>'+''.join(f'<td style="font-size:11px;padding:8px 5px;border-bottom:1px solid #DFE8F2;color:{("#12846B" if str(v) in ("Cumple","APLICA BONO") else "#A65A16" if str(v) in ("No cumple","NO APLICA") else "#263B52")}">{h(fmt33(v,f))}</td>' for v,f in zip(row,x['productive_formats']))+'</tr>' for row in x['productive_rows'])
+        lot_chart=''
+        for code,count,value in x['by_lot']:
+            share=round(100*value/x['net'],1) if x['net'] else 0
+            bar=f'<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>'+ (f'<td width="{share}%" bgcolor="#094780" height="8" style="font-size:1px">&nbsp;</td>' if share else '')+(f'<td width="{100-share}%" bgcolor="#E2E8F0" height="8" style="font-size:1px">&nbsp;</td>' if share<100 else '')+'</tr></table>'
+            lot_chart+=f'<tr><td style="padding:8px;border-bottom:1px solid #DFE8F2;font-weight:bold">Lote {h(code)}</td><td style="padding:8px;border-bottom:1px solid #DFE8F2">{count}</td><td width="25%" style="padding:8px;border-bottom:1px solid #DFE8F2">{bar}</td><td align="right" style="padding:8px;border-bottom:1px solid #DFE8F2">{share:.1f}%</td><td align="right" style="padding:8px;border-bottom:1px solid #DFE8F2;font-weight:bold">{money(value)}</td></tr>'
+        total_row=f'<tr bgcolor="#F1F5F9"><td style="padding:9px"><b>TOTAL</b></td><td>{x["count"]}</td><td></td><td align="right">{100 if x["net"] else 0}%</td><td align="right" style="padding:9px;color:#094780"><b>{money(x["net"])}</b></td></tr>'
+        role_rows=''.join(f'<tr><td style="padding:7px;border-bottom:1px solid #DFE8F2">{h(role)}</td><td align="right" style="padding:7px;border-bottom:1px solid #DFE8F2">{count}</td><td align="right" style="padding:7px;border-bottom:1px solid #DFE8F2">{money(value)}</td></tr>' for role,count,value in x['by_role'])
+        role_total=f'<tr bgcolor="#F1F5F9"><td style="padding:9px"><b>TOTAL</b></td><td align="right">{x["count"]}</td><td align="right" style="padding:9px;color:#094780"><b>{money(x["net"])}</b></td></tr>'
+        metrics=''.join(f'<td align="center" style="padding:9px 6px;font-size:12px;color:#52677A">{h(label)}<br><b style="font-size:22px;line-height:30px;color:{color}">{h(str(value))}</b></td>' for label,value,color in [('Neto calculado',money(x['net']),'#094780'),('Beneficiarios',x['count'],'#12846B'),('Lotes',x['lots'],'#094780')])
+        details='<p style="font-size:12px;color:#52677A;margin:7px 0">Importes netos calculados, no autorizados para pago. Los beneficiarios con importe positivo se cuentan una sola vez en el total y pueden aparecer en más de un lote o cargo.</p>'
+        rich=f'''<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0;background:#F1F5F9;font-family:Arial,Helvetica,sans-serif;color:#263B52"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:12px 6px"><table role="presentation" width="850" style="width:100%;max-width:850px;background:#FFFFFF" cellspacing="0" cellpadding="0"><tr><td bgcolor="#094780" style="padding:20px 24px;color:white"><div style="font-size:11px;font-weight:bold">GRUPO DON POLLO · GERENCIA DE PLANEAMIENTO ESTRATÉGICO</div><div style="font-size:25px;font-weight:bold;margin-top:6px">{h(heading)}</div><div style="font-size:13px;color:#DCE8F4;margin-top:5px">{h(n['farm'])} | {h(n['type'])} | {h(period)}</div></td></tr><tr><td bgcolor="#ED701B" height="3" style="font-size:1px">&nbsp;</td></tr><tr><td style="padding:20px 22px;font-size:14px;line-height:1.5">{warning}<p style="margin:0 0 18px">{_html.escape(note).replace(chr(10),'<br>')}</p><table role="presentation" width="100%" bgcolor="#F1F5F9" cellspacing="0" cellpadding="0"><tr>{metrics}</tr></table>{section33('Resultados productivos por lote')}<table width="100%" cellspacing="0" cellpadding="0">{heads33(x['productive_labels'])}{prod_rows}</table>{section33('Distribución del bono por lote')}<table width="100%" cellspacing="0" cellpadding="0">{heads33(['Lote','Beneficiarios','Distribución','%','Neto S/'])}{lot_chart}{total_row}</table>{section33('Distribución por cargo del bono')}<table width="100%" cellspacing="0" cellpadding="0">{heads33(['Cargo','Beneficiarios','Neto S/'])}{role_rows}{role_total}</table>{details}<table width="100%" cellpadding="10" cellspacing="0" style="border:1px solid #DFE8F2;margin-top:17px"><tr><td><b style="color:#094780">Excel completo del cálculo del bono</b><br><span style="font-size:12px;color:#52677A">Resultados, criterios, participación, asistencia, importes por trabajador y trazabilidad.</span><br><span style="font-size:12px">{h(filename)}</span></td></tr></table>{tracking_html24}{link}<p style="margin-top:20px">Saludos cordiales,<br><b>{signature_html}</b></p></td></tr>{{footer27}}</table></td></tr></table></body></html>'''
+        lines=[' | '.join(x['productive_labels']),*[' | '.join(fmt33(v,f) for v,f in zip(row,x['productive_formats'])) for row in x['productive_rows']]]
+        body=('PRUEBA — No autoriza ningún pago.\n\n' if is_test else '')+note+f"\n\n{heading}\nNeto calculado: {money(x['net'])}\nBeneficiarios: {x['count']} | Lotes: {x['lots']}\n\nResultados productivos:\n"+'\n'.join(lines)+'\n\nDistribución por lote:\n'+'\n'.join(f'{c}: {money(v)} ({q} beneficiarios)' for c,q,v in x['by_lot'])+'\n\nDistribución por cargo:\n'+'\n'.join(f'{r}: {money(v)} ({q} beneficiarios)' for r,q,v in x['by_role'])+f"\n\nTotal: {money(x['net'])}. No autoriza pago. Los conteos por grupo pueden repetirse.\nExcel adjunto: {filename}\nAvance: {progress} ({pct})\nSiguiente actividad: {next_name}\nResponsable: {responsible}\nFecha programada: {planned}\nAcceder a BonoRepro: {url}\n\nSaludos cordiales,\n{signature_text}"
     rich=rich.replace('{footer27}',footer27)
     body=body.rstrip()+'\n\nBonoRepro · Grupo Don Pollo\nUna solución digital de la Gerencia de Planeamiento Estratégico\nAutomatización · Gestión · Trazabilidad'
     from email.utils import format_datetime
@@ -2438,8 +2465,60 @@ def send14(cfg,n,recipients):
 def calculation_notice191(n):
     return n.get('activity') in ('Cálculo del bono','Enviar herramienta') and n.get('action') in ('Actividad completada','Rectificación registrada')
 
-def calculation_attachment191(state,n,user):
-    if not calculation_notice191(n):return []
+def calculation_subject33(n):
+    label='Cálculo del bono rectificado' if n.get('action')=='Rectificación registrada' else 'Cálculo del bono finalizado'
+    return f"{label} | {n['farm']} | {n['type']} | {mail_period146(n['period'])}"
+
+def calculation_intro33(n):
+    action='Se ha actualizado el cálculo' if n.get('action')=='Rectificación registrada' else 'Se ha concluido el cálculo'
+    return f"{greeting26()},\n\n{action} del bono de reproductoras correspondiente a {n['farm']}, lotes {', '.join(map(str,n['lots']))}. Se adjunta el Excel completo con los resultados productivos, participación, asistencia y distribución individual. Favor revisar los resultados y registrar la validación de Producción."
+
+def calculation_summary33(pr,calc):
+    """Reparto de centavos solo para presentar el resumen; no altera el cálculo guardado."""
+    codes=[r['code'] for r in calc['lots']]
+    if len(codes)!=len(set(codes)):raise RuleError('Códigos de lote duplicados.')
+    raw={};keys_by_dni={}
+    for r in calc['workers']:
+        k=(r['dni'],r['code'],r['role'])
+        if k not in raw:keys_by_dni.setdefault(k[0],[]).append(k)
+        raw[k]=raw.get(k,Decimal(0))+Decimal(str(r['net']))*100
+    bylot={c:0 for c in codes};byrole={};role_people={};lot_people={c:set() for c in codes}
+    for r in calc['totals']:
+        dni=r['dni'];target=int(Decimal(str(r['net']))*100)
+        keys=keys_by_dni.get(dni,[]);alloc={k:int(raw[k]) for k in keys}
+        residual=target-sum(alloc.values())
+        if not 0<=residual<=len(keys):raise RuleError('No se pudo conciliar el redondeo por trabajador.')
+        for k in sorted(keys,key=lambda k:(-(raw[k]-alloc[k]),str(k[1]),k[2]))[:residual]:alloc[k]+=1
+        for (_,code,role),value in alloc.items():
+            bylot[code]+=value;byrole[role]=byrole.get(role,0)+value
+            if value>0:lot_people[code].add(dni);role_people.setdefault(role,set()).add(dni)
+    target=int(Decimal(str(calc['net']))*100)
+    if calc['blocked'] or sum(bylot.values())!=target or sum(byrole.values())!=target:raise RuleError('El resumen del correo no concilia con el cálculo registrado.')
+    lev=pr['type']==TYPES[0];second=pr['type']==TYPES[2]
+    if lev:
+        labels=['Lote','Genética','Unif. H (%)','Unif. M (%)','Aves H entregadas (%)','Desv. peso H (%)','Desv. peso M (%)','Criterio','Base S/']
+        formats=['text','text','num','num','pct','pct','pct','text','money']
+    else:
+        labels=['Lote','Genética','Cumplimiento huevos (%)','Huevos bomba (%)','Criterio de etapa']
+        formats=['text','text','pct','num','text']
+        if second:labels+=['Base previa S/'];formats+=['money']
+        labels+=['Saldo S/' if second else 'Base S/'];formats+=['money']
+    productive=[]
+    for r in calc['lots']:
+        v,c=r['values'],r['calc']
+        if lev:row=[r['code'],r['genetic'],v['14'],v['23'],c['17'],c['20'],c['28'],'Cumple' if c['9'] else 'No cumple',r['base']]
+        else:
+            row=[r['code'],r['genetic'],c['39' if second else '30'],v['40' if second else '31'],c['18' if second else '16']]
+            if second:row.append(v['51'])
+            row.append(r['base'])
+        productive.append(row)
+    return {'net':calc['net'],'count':sum(r['net']>0 for r in calc['totals']),'lots':len(codes),
+            'productive_labels':labels,'productive_formats':formats,'productive_rows':productive,
+            'by_lot':[(c,len(lot_people[c]),bylot[c]/100) for c in codes],
+            'by_role':[(r,len(role_people.get(r,set())),a/100) for r,a in sorted(byrole.items(),key=lambda item:(-item[1],item[0]))]}
+
+def calculation_package33(state,n,user):
+    if not calculation_notice191(n):raise RuleError('El aviso no corresponde al cálculo.')
     pr=state['processes'].get(n['pid'])
     if not pr or not scope(user,pr['farm']) or user['role'] not in ('admin','asistente_cg','coordinador_cg'):
         raise RuleError('No autorizado para adjuntar el cálculo del bono.')
@@ -2449,9 +2528,44 @@ def calculation_attachment191(state,n,user):
     if not saved:raise RuleError('Guarda el cálculo antes de enviar el correo.')
     calc=calculate13(state,pr,saved['records'])
     if calc['blocked'] or calc['net']!=saved['net']:raise RuleError('El cálculo vigente no está conciliado.')
-    blob=export_calc13(pr,calc)
+    summary=calculation_summary33(pr,calc)
+    from openpyxl import load_workbook
+    from openpyxl.styles import Font,PatternFill
+    from openpyxl.utils import get_column_letter
+    w=load_workbook(io.BytesIO(export_calc13(pr,calc)))
+    sh=w.create_sheet('Resumen para validación',0)
+    headers=[]
+    def heading(row):
+        sh.append(row);headers.append(sh.max_row)
+    heading(['Concepto','Resultado'])
+    for row in [('Granja',pr['farm']),('Etapa',pr['type']),('Periodo',pr['period']),('Neto calculado S/',summary['net']),('Beneficiarios (neto positivo)',summary['count']),('Lotes',summary['lots']),('Estado','Pendiente de validación de Producción. No autoriza pago.')]:sh.append(row)
+    sh['B5'].number_format='#,##0.00'
+    sh.append([]);heading(summary['productive_labels'])
+    for row in summary['productive_rows']:
+        sh.append(row)
+        for i,fmt in enumerate(summary['productive_formats'],1):
+            sh.cell(sh.max_row,i).number_format={'money':'#,##0.00','num':'0.00','pct':'0.00%'}.get(fmt,'General')
+    sh.append([]);heading(['Lote','Beneficiarios','Neto calculado S/'])
+    for code,count,net in summary['by_lot']:
+        sh.append([code,count,net]);sh.cell(sh.max_row,3).number_format='#,##0.00'
+    sh.append(['TOTAL (DNI únicos)',summary['count'],summary['net']]);sh.cell(sh.max_row,3).number_format='#,##0.00'
+    sh.append([]);heading(['Cargo del bono','Beneficiarios','Neto calculado S/'])
+    for role,count,net in summary['by_role']:
+        sh.append([role,count,net]);sh.cell(sh.max_row,3).number_format='#,##0.00'
+    sh.append(['TOTAL (DNI únicos)',summary['count'],summary['net']]);sh.cell(sh.max_row,3).number_format='#,##0.00'
+    sh.append(['Nota','Un DNI puede aparecer en varios lotes o cargos. Solo se distribuye el redondeo del total por DNI; no se modifican los importes del motor.'])
+    for row in sh:
+        for cell in row:
+            if isinstance(cell.value,str):cell.data_type='s'
+            if cell.row in headers:cell.fill=PatternFill('solid',fgColor='094780');cell.font=Font(bold=True,color='FFFFFF')
+    for i in range(1,sh.max_column+1):sh.column_dimensions[get_column_letter(i)].width=38 if i==1 else 43 if i==2 else 22
+    sh.freeze_panes='B2';w.active=0
+    buf=io.BytesIO();w.save(buf);w.close();blob=buf.getvalue()
     if len(blob)>2_000_000:raise RuleError('El Excel supera el límite de 2 MB.')
-    return [(friendly_filename(pr,'Calculo_Bono'),blob)]
+    return [(friendly_filename(pr,'Calculo_Completo_Bono'),blob)],summary
+
+def calculation_attachment191(state,n,user):
+    return calculation_package33(state,n,user)[0] if calculation_notice191(n) else []
 
 def executive_notice193(n):
     return n.get('activity') in ('Dar conformidad al bono','Consolidar herramientas') and n.get('action') in ('Actividad completada','Actividad validada')
@@ -2550,7 +2664,8 @@ def dispatch14(svc,cfg,nid,admin_only=False,transport=send14,notice=None):
             attachments,summary=attendance_package32(current,actual,svc.user);n={**n,'attachments':attachments,'attendance32':summary,'edited147':True}
         elif participants_notice30(actual):
             attachments,summary=participants_package30(current,actual,svc.user);n={**n,'attachments':attachments,'participants30':summary,'edited147':True}
-        else:n={**n,'attachments':calculation_attachment191(current,actual,svc.user),'edited147':True}
+        else:
+            attachments,summary=calculation_package33(current,actual,svc.user);n={**n,'attachments':attachments,'calculation33':summary,'edited147':True}
         recipients_check=route14(cfg,n)+n.get('cc',[])
         if any(not email14_valid(a) or not a.lower().endswith('@donpollo.pe') for a in recipients_check):raise RuleError('El Excel contiene datos personales: solo destinatarios corporativos.')
     recipients=route14(cfg,n);message14(cfg,n,recipients)
@@ -4344,7 +4459,7 @@ elif __name__ == "__main__":
             raw=st.text_area('Para (correos corporativos)',value='; '.join(d['recipients']),key='mail_to_'+nid)
             raw_cc=st.text_area('CC (con copia)',key='mail_cc_'+nid,placeholder='correo@donpollo.pe; otro@donpollo.pe')
             if mode=='prueba':st.caption('Prueba: asunto [PRUEBA]. En Cálculo del bono se adjunta el Excel real; verifica los destinatarios corporativos.')
-            subject=st.text_input('Asunto',value=(closure_subject23(n) if closure_notice23(n) else enabled_subject28(n) if enabled_notice28(n) else participants_subject30(n) if participants_notice30(n) else attendance_subject32(n) if attendance_notice32(n) else f"Bono pagado | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if paid_notice1911(n) else f"Autorización de pago de bono | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if payment_notice198(n) else f"Solicitud de aprobación de bono | {n['farm']} | {mail_period146(n['period'])}" if executive_notice193(n) else f"BonoRepro | {'Rectificación · ' if n.get('action')=='Rectificación registrada' else ''}{n['activity']} | {n['farm']} | {mail_period146(n['period'])}"),max_chars=180,key='mail_sub_'+nid)
+            subject=st.text_input('Asunto',value=(closure_subject23(n) if closure_notice23(n) else enabled_subject28(n) if enabled_notice28(n) else participants_subject30(n) if participants_notice30(n) else attendance_subject32(n) if attendance_notice32(n) else calculation_subject33(n) if calculation_notice191(n) else f"Bono pagado | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if paid_notice1911(n) else f"Autorización de pago de bono | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if payment_notice198(n) else f"Solicitud de aprobación de bono | {n['farm']} | {mail_period146(n['period'])}" if executive_notice193(n) else f"BonoRepro | {'Rectificación · ' if n.get('action')=='Rectificación registrada' else ''}{n['activity']} | {n['farm']} | {mail_period146(n['period'])}"),max_chars=180,key='mail_sub_'+nid)
             if closure_notice23(n):
                 note=st.text_area('Mensaje del correo (editable)',value=closure_intro23(n),max_chars=4000,height=150,key='mail_closure23_'+nid)
             elif enabled_notice28(n):
@@ -4353,6 +4468,8 @@ elif __name__ == "__main__":
                 note=st.text_area('Mensaje del correo (editable)',value=participants_intro30(n),max_chars=4000,height=150,key='mail_part30_'+nid)
             elif attendance_notice32(n):
                 note=st.text_area('Mensaje del correo (editable)',value=attendance_intro32(n),max_chars=4000,height=150,key='mail_att32_'+nid)
+            elif calculation_notice191(n):
+                note=st.text_area('Mensaje del correo (editable)',value=calculation_intro33(n),max_chars=4000,height=160,key='mail_calc33_'+nid,help='Los resultados y el Excel se generan automáticamente a partir del cálculo guardado.')
             elif paid_notice1911(n):
                 note=st.text_area('Mensaje del correo (editable)',value=paid_intro1911(n),max_chars=4000,height=180,key='mail_paid1911_'+nid)
             elif payment_notice198(n):
@@ -4363,7 +4480,7 @@ elif __name__ == "__main__":
                 note=st.text_area('Mensaje adicional',max_chars=1000,key='mail_note_'+nid)
             attachments=[]
             step=next((j for j,v in enumerate(STEPS) if v[1]==n['activity']),-1)
-            summary=None;part_summary=None;att_summary=None
+            summary=None;part_summary=None;att_summary=None;calc_summary=None
             if attendance_notice32(n):
                 try:
                     if not personal_enabled():raise RuleError('Habilita el tratamiento de datos personales.')
@@ -4388,7 +4505,7 @@ elif __name__ == "__main__":
             elif calculation_notice191(n):
                 try:
                     if not personal_enabled():raise RuleError('Habilita el tratamiento de datos personales.')
-                    attachments=calculation_attachment191(state,n,u)
+                    attachments,calc_summary=calculation_package33(state,n,u)
                     st.caption('Excel completo obligatorio · '+attachments[0][0])
                     st.download_button('Descargar Excel que se adjuntará',attachments[0][1],attachments[0][0],key='mail_download_'+nid)
                 except RuleError as ex:st.warning(str(ex));return
@@ -4407,7 +4524,7 @@ elif __name__ == "__main__":
                 cc=edited_cc(raw_cc,recipients)
                 if not subject.strip() or '\n' in subject or '\r' in subject:raise RuleError('Asunto inválido.')
                 if sum(len(b) for _,b in attachments)>2_000_000:raise RuleError('Adjuntos superiores a 2 MB.')
-                draft={**n,'delivery146':{**d,'recipients':recipients},'edited147':True,'cc':cc,'custom_subject':subject.strip(),'custom_note':note,'attachments':attachments,'executive193':summary,'participants30':part_summary,'attendance32':att_summary}
+                draft={**n,'delivery146':{**d,'recipients':recipients},'edited147':True,'cc':cc,'custom_subject':subject.strip(),'custom_note':note,'attachments':attachments,'executive193':summary,'participants30':part_summary,'attendance32':att_summary,'calculation33':calc_summary}
                 if st.checkbox('Vista previa del correo',key='mail_preview_'+nid):
                     import streamlit.components.v1 as components
                     _,markup=message14({**cfg,'sender':cfg.get('sender') or TEST_EMAIL146},draft,recipients);components.html(markup,height=750,scrolling=True)
