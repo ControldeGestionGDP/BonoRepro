@@ -18,7 +18,7 @@ STEPS=(
  (17,'Registrar asistencia del personal','gh','Descargar la asistencia precargada, verificar faltas y confirmar.'),
  (18,'Cálculo del bono','asistente_cg','Calcula el bono desde sus indicadores y registra el sustento de revisión.'),
  (18,'Validar bono','jefe_prod','Verifica la herramienta de cálculo y registra tu conformidad u observación.'),
- (19,'Dar conformidad al bono','coordinador_cg','Revisa los importes y criterios económicos del bono validado por Producción y registra la conformidad de Control de Gestión.'),
+ (19,'Dar conformidad al bono','coordinador_cg','Revisa los importes y criterios económicos del bono validado por Producción y registra la conformidad de Planeamiento Estratégico.'),
  (20,'Aprobar pago del incentivo','gg','Aprueba la propuesta conciliada y las validaciones precedentes.'),
  (21,'Gestionar pago del bono','gh','Referencia de confirmación de pago fuera de BonoRepro.'),
 )
@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='3.4'
+VERSION144='3.5'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -2098,13 +2098,13 @@ def edited_cc(raw,recipients):
 def executive_intro195(n, codes=None):
     stage='cierre de Levante' if n['type']==TYPES[0] else str(n['type'])
     lot_names=', '.join(str(c) for c in (codes if codes is not None else n.get('lots',[])))
-    return f'{greeting26()},\n\nSe solicita la aprobación del bono correspondiente al {stage}, lotes {lot_names}, con validación de Producción y conformidad de Control de Gestión.'
+    return f'{greeting26()},\n\nSolicitamos la aprobación del bono correspondiente al {stage}, lotes {lot_names}, con validación de Producción y conformidad de Planeamiento Estratégico.'
 
 def closure_notice23(n):
     return n.get('activity')==STEPS[0][1] and n.get('action') in ('Actividad completada','Actividad validada')
 
 def closure_intro23(n):
-    return f"{greeting26()},\n\nSe comunica la confirmación del cierre de los lotes correspondientes a {n['type']} de la granja {n['farm']}, dando inicio al proceso de gestión del bono de reproductoras."
+    return f"{greeting26()},\n\nConfirmamos el cierre de los lotes correspondientes a {n['type']} de la granja {n['farm']}, dando inicio al proceso de gestión del bono de reproductoras."
 
 def closure_subject23(n):
     stage={TYPES[1]:'Producción I',TYPES[2]:'Producción II'}.get(n['type'],n['type'])
@@ -2114,7 +2114,7 @@ def enabled_notice28(n):
     return n.get('activity')==STEPS[1][1] and n.get('action') in ('Actividad completada','Actividad validada')
 
 def enabled_intro28(n):
-    return f"{greeting26()},\n\nSe informa que los lotes correspondientes a {n['type']} de la granja {n['farm']} han sido habilitados para continuar con el proceso de gestión del bono de reproductoras."
+    return f"{greeting26()},\n\nHemos habilitado los lotes correspondientes a {n['type']} de la granja {n['farm']} para continuar con el proceso de gestión del bono de reproductoras."
 
 def enabled_subject28(n):
     stage={TYPES[1]:'Producción I',TYPES[2]:'Producción II'}.get(n['type'],n['type'])
@@ -2127,7 +2127,7 @@ def participants_subject30(n):
     return f"Participantes confirmados | {n['farm']} | {n['type']} | {mail_period146(n['period'])}"
 
 def participants_intro30(n):
-    return f"{greeting26()},\n\nSe ha concluido el registro de participantes y sus porcentajes de participación por lote de {n['farm']}. Se adjunta la relación consolidada del personal para continuar con la validación de asistencia."
+    return f"{greeting26()},\n\nHemos concluido el registro de participantes y sus porcentajes de participación por lote de {n['farm']}. Adjuntamos la relación consolidada del personal para continuar con la validación de asistencia."
 
 def participants_package30(state,n,user):
     from openpyxl import load_workbook
@@ -2163,7 +2163,7 @@ def attendance_subject32(n):
     return f"Asistencia confirmada | {n['farm']} | {n['type']} | {mail_period146(n['period'])}"
 
 def attendance_intro32(n):
-    return f"{greeting26()},\n\nSe ha concluido la validación de asistencia del personal participante en el bono de reproductoras de {n['farm']}. Se adjunta el consolidado de asistencia y faltas injustificadas para continuar con el cálculo del bono."
+    return f"{greeting26()},\n\nHemos concluido la validación de asistencia del personal participante en el bono de reproductoras de {n['farm']}. Adjuntamos el consolidado de asistencia y faltas injustificadas para continuar con el cálculo del bono."
 
 def attendance_package32(state,n,user):
     from openpyxl import load_workbook
@@ -2257,7 +2257,7 @@ def message14(cfg,n,recipients):
     # Signature follows the completed activity, not the next recipient.
     areas=('Gerencia de Producción','Gerencia de Planeamiento Estratégico','Gerencia de Producción','Gerencia de Gestión Humana','Gerencia de Planeamiento Estratégico','Gerencia de Producción','Gerencia de Planeamiento Estratégico','Gerencia General','Gerencia de Gestión Humana')
     signature=next((areas[i] for i,step in enumerate(STEPS) if step[1]==actual),'Gerencia de Planeamiento Estratégico')
-    subarea='Área de Reproductoras' if actual==STEPS[0][1] else ''
+    subarea='Área de Reproductoras' if actual in (STEPS[0][1],STEPS[5][1]) else ''
     signature_html=h(signature)+('<br>'+h(subarea) if subarea else '')
     signature_text=signature+('\n'+subarea if subarea else '')
     status=n.get('process_status146') or ('Cerrado' if closed else 'En gestión')
@@ -2274,6 +2274,7 @@ def message14(cfg,n,recipients):
     elif is_test:intro='Este aviso de prueba corresponde a una actividad registrada en BonoRepro. No constituye una notificación oficial.'
     elif closed:intro='Se registró el cierre de un expediente de bonos de reproductoras. A continuación, el estado registrado en la plataforma.'
     if calculation_notice191(n) and n.get('attachments'):intro+=' Se adjunta el Excel completo del cálculo del bono para su revisión y validación.'
+    if actual==STEPS[5][1] and n.get('action') in ('Actividad observada','Actividad devuelta'):intro='Hemos registrado observaciones al cálculo del bono. El expediente requiere revisión antes de continuar; no existe validación favorable ni autorización de pago.'
     if n.get('custom_note'):intro+=' '+n['custom_note']
     fields=[('Granja',n['farm']),('Periodo',period),('Tipo de bono',n['type']),('Lotes',', '.join(n['lots'])),('Actividad registrada',actual),('Registrado por',n.get('actor','—')),('Fecha de registro',when),('Expediente',n['pid'])]
     rows=[]
@@ -2313,7 +2314,7 @@ def message14(cfg,n,recipients):
             STEPS[3][1]: [('Revisar asistencia','Verificar la asistencia del personal y registrar las faltas injustificadas.')],
             STEPS[4][1]: [('Registrar indicadores','Completar los indicadores productivos.'),('Calcular el bono','Generar y revisar los importes del bono.')],
             STEPS[5][1]: [('Validar resultados','Revisar la herramienta de cálculo y los importes del bono.')],
-            STEPS[6][1]: [('Dar conformidad','Revisar el consolidado y los criterios económicos del bono.')],
+            STEPS[6][1]: [('Dar conformidad','Revisar el consolidado validado y los criterios económicos del bono.'),('Gestionar la aprobación gerencial','Preparar la solicitud de aprobación para Gerencia General.')],
         }.get(next_name,[(next_title,'Revisar el expediente y completar la actividad correspondiente.')])
         action_rows=''.join(f'<tr><td style="padding:8px 10px;border-bottom:1px solid #DFE8F2"><b style="color:#094780">{h(title)}</b><br><span style="color:#526B80">{h(desc)}</span></td></tr>' for title,desc in tasks)
         return f'''<h3 style="color:#094780;font-size:16px;margin:24px 0 8px">Acciones requeridas</h3><table role="presentation" width="100%" cellspacing="0" cellpadding="0">{action_rows}</table><table role="presentation" width="100%" cellpadding="10" cellspacing="0" bgcolor="#F1F5F9" style="margin-top:10px"><tr><td style="font-size:13px;color:#526B80">Responsable: <b style="color:#094780">{h(owner)}</b><br>Fecha programada: <b style="color:#094780">{h(planned)}</b>{alert}</td></tr></table>'''+bar
@@ -2434,7 +2435,8 @@ def message14(cfg,n,recipients):
     if calculation_notice191(n) and n.get('calculation33'):
         x=n['calculation33'];subject=prefix+(n.get('custom_subject') or calculation_subject33(n))
         note=refresh_greeting26(n.get('custom_note',calculation_intro33(n)),salute);filename=n['attachments'][0][0]
-        heading='Cálculo del bono rectificado' if n.get('action')=='Rectificación registrada' else 'Cálculo del bono finalizado'
+        validated=validation_notice35(n)
+        heading='Bono validado' if validated else 'Cálculo del bono rectificado' if n.get('action')=='Rectificación registrada' else 'Cálculo del bono finalizado'
         warning='<p style="color:#A65A16;font-weight:bold">PRUEBA — No autoriza ningún pago.</p>' if is_test else ''
         money=lambda v:f'S/ {v:,.2f}'
         def fmt33(v,f):
@@ -2456,8 +2458,17 @@ def message14(cfg,n,recipients):
         metrics=''.join(f'<td align="center" style="padding:9px 6px;font-size:12px;color:#52677A">{h(label)}<br><b style="font-size:22px;line-height:30px;color:{color}">{h(str(value))}</b></td>' for label,value,color in [('Neto calculado',money(x['net']),'#094780'),('Beneficiarios',x['count'],'#12846B'),('Lotes',x['lots'],'#094780')])
         details='<p style="font-size:12px;color:#52677A;margin:7px 0">Importes netos calculados, no autorizados para pago. Los beneficiarios con importe positivo se cuentan una sola vez en el total y pueden aparecer en más de un lote o cargo.</p>'
         rich=f'''<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0;background:#F1F5F9;font-family:Arial,Helvetica,sans-serif;color:#263B52"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:12px 6px"><table role="presentation" width="850" style="width:100%;max-width:850px;background:#FFFFFF" cellspacing="0" cellpadding="0"><tr><td bgcolor="#094780" style="padding:20px 24px;color:white"><div style="font-size:11px;font-weight:bold">GRUPO DON POLLO · GERENCIA DE PLANEAMIENTO ESTRATÉGICO</div><div style="font-size:24px;font-weight:bold;margin-top:6px">{h(heading)}</div><div style="font-size:13px;color:#DCE8F4;margin-top:5px">{h(n['farm'])} | {h(n['type'])} | {h(period)}</div></td></tr><tr><td bgcolor="#ED701B" height="3" style="font-size:1px">&nbsp;</td></tr><tr><td style="padding:20px 22px;font-size:14px;line-height:1.5">{warning}<p style="margin:0 0 18px">{_html.escape(note).replace(chr(10),'<br>')}</p><table role="presentation" width="100%" bgcolor="#F1F5F9" cellspacing="0" cellpadding="0"><tr>{metrics}</tr></table>{section33('Resultados productivos por lote')}<table width="100%" cellspacing="0" cellpadding="0">{heads33(x['productive_labels'])}{prod_rows}</table>{section33('Distribución del bono por lote')}<table width="100%" cellspacing="0" cellpadding="0">{heads33(['Lote','Beneficiarios','Distribución','%','Neto S/'])}{lot_chart}{total_row}</table>{section33('Distribución por cargo del bono')}<table width="100%" cellspacing="0" cellpadding="0">{heads33(['Cargo','Beneficiarios','Neto S/'])}{role_rows}{role_total}</table>{details}<table width="100%" cellpadding="10" cellspacing="0" style="border:1px solid #DFE8F2;margin-top:17px"><tr><td><b style="color:#094780">Excel completo del cálculo del bono</b><br><span style="font-size:12px;color:#52677A">Resultados, criterios, participación, asistencia, importes por trabajador y trazabilidad.</span><br><span style="font-size:12px">{h(filename)}</span></td></tr></table>{tracking_html24}{link}<p style="margin-top:20px">Saludos cordiales,<br><b>{signature_html}</b></p></td></tr>{{footer27}}</table></td></tr></table></body></html>'''
+        if validated:
+            product_block=section33('Resultados productivos por lote')+f'<table width="100%" cellspacing="0" cellpadding="0">{heads33(x["productive_labels"])}{prod_rows}</table>'
+            checks=section33('Resultados de la validación')+'<p style="color:#12846B">✓ Revisión y validación del cálculo registrada por Producción.</p>'
+            evidence=x.get('validation',{}).get('evidence')
+            if evidence:checks+=f'<p><b>Observaciones:</b> {h(evidence)}</p>'
+            rich=rich.replace(product_block,checks).replace('GERENCIA DE PLANEAMIENTO ESTRATÉGICO','GERENCIA DE PRODUCCIÓN').replace('Neto calculado','Importe validado').replace('Importes netos calculados','Importes netos validados').replace('Excel completo del cálculo del bono','Consolidado del bono validado').replace('Distribución del bono por lote','Distribución del bono validado por lote')
         lines=[' | '.join(x['productive_labels']),*[' | '.join(fmt33(v,f) for v,f in zip(row,x['productive_formats'])) for row in x['productive_rows']]]
         body=('PRUEBA — No autoriza ningún pago.\n\n' if is_test else '')+note+f"\n\n{heading}\nNeto calculado: {money(x['net'])}\nBeneficiarios: {x['count']} | Lotes: {x['lots']}\n\nResultados productivos:\n"+'\n'.join(lines)+'\n\nDistribución por lote:\n'+'\n'.join(f'{c}: {money(v)} ({q} beneficiarios)' for c,q,v in x['by_lot'])+'\n\nDistribución por cargo:\n'+'\n'.join(f'{r}: {money(v)} ({q} beneficiarios)' for r,q,v in x['by_role'])+f"\n\nTotal: {money(x['net'])}. No autoriza pago. Los conteos por grupo pueden repetirse.\nExcel adjunto: {filename}\nAvance: {progress} ({pct})\nSiguiente actividad: {next_name}\nResponsable: {responsible}\nFecha programada: {planned}\nAcceder a BonoRepro: {url}\n\nSaludos cordiales,\n{signature_text}"
+        if validated:
+            body=body.replace('Neto calculado:', 'Importe validado:').replace('\n\nResultados productivos:\n'+'\n'.join(lines),'\n\nValidación registrada por Producción.')
+            if x.get('validation',{}).get('evidence'):body+='\nObservaciones: '+str(x['validation']['evidence'])
     rich=uniform_mail34(rich.replace('{footer27}',footer27))
     body=body.rstrip()+'\n\nBonoRepro · Grupo Don Pollo\nUna solución digital de la Gerencia de Planeamiento Estratégico\nAutomatización · Gestión · Trazabilidad'
     from email.utils import format_datetime
@@ -2496,16 +2507,22 @@ def send14(cfg,n,recipients):
             if code!=250:raise smtplib.SMTPDataError(code,reply)
     else:raise RuleError('Transporte de correo no reconocido.')
 
+def validation_notice35(n):
+    return n.get('activity')==STEPS[5][1] and n.get('action')=='Actividad validada'
+
 def calculation_notice191(n):
+    if validation_notice35(n):return True
     return n.get('activity') in ('Cálculo del bono','Enviar herramienta') and n.get('action') in ('Actividad completada','Rectificación registrada')
 
 def calculation_subject33(n):
+    if validation_notice35(n):return f"Bono validado | {n['farm']} | {n['type']} | {mail_period146(n['period'])}"
     label='Cálculo del bono rectificado' if n.get('action')=='Rectificación registrada' else 'Cálculo del bono finalizado'
     return f"{label} | {n['farm']} | {n['type']} | {mail_period146(n['period'])}"
 
 def calculation_intro33(n):
-    action='Se ha actualizado el cálculo' if n.get('action')=='Rectificación registrada' else 'Se ha concluido el cálculo'
-    return f"{greeting26()},\n\n{action} del bono de reproductoras correspondiente a {n['farm']}, lotes {', '.join(map(str,n['lots']))}. Se adjunta el Excel completo con los resultados productivos, participación, asistencia y distribución individual. Favor revisar los resultados y registrar la validación de Producción."
+    if validation_notice35(n):return f"{greeting26()},\n\nHemos concluido la revisión y validación del cálculo del bono de reproductoras, correspondiente a {n['type']} de la granja {n['farm']}.\n\nAdjuntamos el consolidado validado para continuar con el proceso de conformidad y posterior aprobación por Gerencia General."
+    action='Hemos actualizado el cálculo' if n.get('action')=='Rectificación registrada' else 'Hemos concluido el cálculo'
+    return f"{greeting26()},\n\n{action} del bono de reproductoras correspondiente a {n['farm']}, lotes {', '.join(map(str,n['lots']))}. Adjuntamos el Excel completo con los resultados productivos, participación, asistencia y distribución individual. Favor revisar los resultados y registrar la validación de Producción."
 
 def calculation_summary33(pr,calc):
     """Reparto de centavos solo para presentar el resumen; no altera el cálculo guardado."""
@@ -2554,15 +2571,20 @@ def calculation_summary33(pr,calc):
 def calculation_package33(state,n,user):
     if not calculation_notice191(n):raise RuleError('El aviso no corresponde al cálculo.')
     pr=state['processes'].get(n['pid'])
-    if not pr or not scope(user,pr['farm']) or user['role'] not in ('admin','asistente_cg','coordinador_cg'):
+    validated=validation_notice35(n)
+    if not pr or not scope(user,pr['farm']) or user['role'] not in (('admin','jefe_prod') if validated else ('admin','asistente_cg','coordinador_cg')):
         raise RuleError('No autorizado para adjuntar el cálculo del bono.')
-    if (pr.get('pending_close') or {}).get('notice')!=n['id'] or len(pr['done'])!=4:
+    if (pr.get('pending_close') or {}).get('notice')!=n['id'] or len(pr['done'])!=(5 if validated else 4):
         raise RuleError('El aviso no corresponde al cálculo vigente. Usa el expediente activo.')
     saved=pr.get('calc13')
     if not saved:raise RuleError('Guarda el cálculo antes de enviar el correo.')
     calc=calculate13(state,pr,saved['records'])
     if calc['blocked'] or calc['net']!=saved['net']:raise RuleError('El cálculo vigente no está conciliado.')
     summary=calculation_summary33(pr,calc)
+    if validated:
+        approval=pr.get('approvals14',{}).get('5',{})
+        if approval.get('digest')!=calc_identity14(pr) or approval.get('net')!=calc['net']:raise RuleError('Falta validación vigente de Producción.')
+        summary['validation']=approval
     from openpyxl import load_workbook
     from openpyxl.styles import Font,PatternFill
     from openpyxl.utils import get_column_letter
@@ -2593,10 +2615,19 @@ def calculation_package33(state,n,user):
             if isinstance(cell.value,str):cell.data_type='s'
             if cell.row in headers:cell.fill=PatternFill('solid',fgColor='094780');cell.font=Font(bold=True,color='FFFFFF')
     for i in range(1,sh.max_column+1):sh.column_dimensions[get_column_letter(i)].width=38 if i==1 else 43 if i==2 else 22
+    if validated:
+        sh['B8']='Validado por Producción. Pendiente de aprobación gerencial.'
+        control=w.create_sheet('Control de validación',0)
+        for row in [('Concepto','Resultado'),('Estado','Validado por Producción'),('Importe validado S/',summary['net']),('Beneficiarios',summary['count']),('Lotes evaluados',summary['lots']),('Fecha de validación',mail_date146(approval.get('at'),True)),('Responsable',approval.get('actor','')),('Observaciones',approval.get('evidence','')),('Estado de aprobación','Pendiente de aprobación gerencial. No autoriza pago.')]:control.append(row)
+        for row in control:
+            for cell in row:
+                if isinstance(cell.value,str):cell.data_type='s'
+                if cell.row==1:cell.fill=PatternFill('solid',fgColor='094780');cell.font=Font(bold=True,color='FFFFFF')
+        control['B3'].number_format='#,##0.00';control.column_dimensions['A'].width=32;control.column_dimensions['B'].width=85;control.freeze_panes='B2'
     sh.freeze_panes='B2';w.active=0
     buf=io.BytesIO();w.save(buf);w.close();blob=buf.getvalue()
     if len(blob)>2_000_000:raise RuleError('El Excel supera el límite de 2 MB.')
-    return [(friendly_filename(pr,'Calculo_Completo_Bono'),blob)],summary
+    return [(friendly_filename(pr,'Bono_Validado' if validated else 'Calculo_Completo_Bono'),blob)],summary
 
 def calculation_attachment191(state,n,user):
     return calculation_package33(state,n,user)[0] if calculation_notice191(n) else []
@@ -2609,13 +2640,13 @@ def payment_notice198(n):
 
 def payment_intro198(n):
     stage='cierre de Levante' if n['type']==TYPES[0] else n['type']
-    return f"{greeting26()},\n\nSe autoriza el pago del bono correspondiente al {stage}, lotes {', '.join(map(str,n['lots']))}. Favor proceder con la gestión del pago según el detalle adjunto."
+    return f"{greeting26()},\n\nAutorizamos el pago del bono correspondiente al {stage}, lotes {', '.join(map(str,n['lots']))}. Favor proceder con la gestión del pago según el detalle adjunto."
 
 def paid_notice1911(n):
     return n.get('activity')==STEPS[8][1] and n.get('action') in ('Pago registrado','Actividad completada','Actividad validada')
 
 def paid_intro1911(n):
-    return f"{greeting26()},\n\nSe informa que Gestión Humana ha registrado el pago del bono de reproductoras de {n['farm']}, conforme a la autorización de Gerencia General."
+    return f"{greeting26()},\n\nHemos registrado el pago del bono de reproductoras de {n['farm']}, conforme a la autorización de Gerencia General."
 
 def executive_package193(state,n,user):
     from openpyxl import Workbook
