@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='3.7.1'
+VERSION144='3.8'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -2484,6 +2484,12 @@ def message14(cfg,n,recipients):
         warning='<p style="color:#A65A16"><b>PRUEBA — No constituye una notificación oficial.</b></p>' if is_test else ''
         rich=f'''<html><body style="font-family:Arial;color:#263B52;font-size:14px"><table width="100%" cellpadding="16" cellspacing="0"><tr><td bgcolor="#094780" style="color:white"><b>GRUPO DON POLLO · {h(signature.upper())}</b><h2>{h(heading)}</h2>{h(n['farm'])} · {h(n['type'])} · {h(period)}</td></tr><tr><td>{warning}<p>{h(salute)},</p><p>{h(intro)}</p><p><b>Lotes:</b> {h(', '.join(n['lots']))}</p><h3 style="color:#094780">Observaciones</h3><p style="background:#FFF4E5;padding:12px">{h(reason)}</p><h3 style="color:#094780">Acciones requeridas</h3><p>Revisar las observaciones, corregir la información y remitir nuevamente para revisión.</p><p><b>Actividad devuelta:</b> {h(next_name)}<br><b>Responsable anterior:</b> {h(n['previous36'])}</p>{tracking24()}{link or f'<p><a href="{h(url)}">Acceder a BonoRepro</a></p>'}<p>Saludos cordiales,<br><b>{signature_html}</b></p></td></tr>{footer27}</table></body></html>'''
         body=warning.replace('<p style="color:#A65A16"><b>','').replace('</b></p>','')+'\n'+salute+',\n\n'+intro+'\nObservaciones: '+reason+'\nActividad devuelta: '+next_name+'\nResponsable anterior: '+n['previous36']+'\nAvance: '+progress+'\n'+url+'\nSaludos cordiales,\n'+signature_text
+    if n.get('gg38'):
+        heading='Solicitud de revisión del bono'; subject=prefix+(n.get('custom_subject') or f'{heading} | {n["farm"]} | {period}')
+        note=refresh_greeting26(n.get('custom_note') or f'{salute},\n\nHe revisado la propuesta del bono de reproductoras y solicito atender las siguientes observaciones antes de proceder con su aprobación.',salute)
+        warning='<p><b>PRUEBA — No autoriza ningún pago.</b></p>' if is_test else ''
+        rich=f'''<html><body style="font-family:Arial;color:#263B52"><table width="100%" cellspacing="0" cellpadding="0"><tr><td bgcolor="#094780" style="padding:18px;color:white"><b>GRUPO DON POLLO · GERENCIA GENERAL</b><h2>{heading}</h2>{h(n['farm'])} | {h(n['type'])} | {h(period)}</td></tr><tr><td style="padding:18px;font-size:14px">{warning}<p>{_html.escape(note).replace(chr(10),'<br>')}</p><p><b>Importe en revisión:</b> S/ {n['review_net38']:,.2f}</p><h3 style="color:#094780">Observaciones</h3><p>{h(n['reason36'])}</p><p><b>Responsable:</b> Coordinadora de Control de Gestión</p><p>Atender las observaciones y remitir nuevamente la propuesta para aprobación.</p><p>Saludos cordiales,<br><b>Gerencia General</b></p></td></tr>{footer27}</table></body></html>'''
+        body=('PRUEBA — No autoriza ningún pago.\n\n' if is_test else '')+note+'\n\nObservaciones: '+n['reason36']+'\nResponsable: Coordinadora de Control de Gestión\n\nSaludos cordiales,\nGerencia General'
     if n.get('return37'):
         heading='Bono observado · Control de Gestión';subject=prefix+(n.get('custom_subject') or review_subject37(n))
         note=refresh_greeting26(n.get('custom_note') or review_intro37(n),salute)
@@ -3073,6 +3079,8 @@ def event(kind,entity,rev,u,farm,payload,eid=None):
 
 def checked_process(s,pid,expected,step,user):
     pr=_checked_close_prev(s,pid,expected,step,user)
+    gn=s.get('notices14',{}).get(pr.get('return_notice36'),{})
+    if step==6 and gn.get('gg38') and gn['state']!='Aceptado':raise RuleError('Envía primero las observaciones de Gerencia General.')
     if pr.get('pending_close'):raise RuleError('La etapa ya está guardada. Envía el correo y cierra la actividad.')
     return pr
 
@@ -3116,6 +3124,8 @@ def apply(s,e):
         pr['reopen_backup']={str(i-1):backup}
         n=s['notices14'][e['event_id']];n.update(activity=STEPS[i][1],return36=True,reason36=payload['evidence'],previous36=previous,source_role36=STEPS[i][2],process_status146='Observado')
         n['delivery146']['recipients']=recipients
+        if payload.get('gg38'):
+            n['gg38']=True; n['review_net38']=pr['calc13']['net'] if 'net' in pr.get('calc13',{}) else payload.get('net38',0)
         pr['return_notice36']=e['event_id']
         return
     if kind=='REOPEN' and pr and not pr.get('pending_close'):
@@ -3160,7 +3170,7 @@ class Service(_Service_close_prev):
             i=len(pr['done'])
             if not 1<=i<=7:raise RuleError('Actividad no disponible para devolución.')
             allow(self.user,pr['farm'],STEPS[i][2])
-            return event('REOPEN',pid,expected+1,self.user,pr['farm'],{'step':i-1,'evidence':clean(why,'Observaciones',500),'return36':True,'to36':edited_recipients(to,mail_policy146(s)['mode'])})
+            return event('REOPEN',pid,expected+1,self.user,pr['farm'],{'step':i-1,'evidence':clean(why,'Observaciones',500),'return36':True,'to36':edited_recipients(to,mail_policy146(s)['mode']),**({'gg38':True,'net38':approval_ready14(s,pr,7)[1]} if i==7 else {})})
         return self.store.commit(build)
     def restore_stage_data(self,pid,expected):
         def build(s):
@@ -5862,12 +5872,17 @@ elif __name__ == "__main__":
                                     calculation_summary(p)
                             else:payroll_context148(p,i)
                             review_history_ui37(p,'work')
+                            ggobs38=state.get('notices14',{}).get(p.get('return_notice36'),{})
+                            if i==6 and ggobs38.get('gg38'):st.warning('Observaciones de Gerencia General: '+ggobs38['reason36'])
                             review37=active_review37(p)
                             if review37 and state['notices14'][review37['id']]['state']!='Aceptado':
                                 st.warning('La corrección se habilita cuando Coordinación envíe el correo de observaciones.')
-                            if can_do and not p.get('pending_close') and (not review37 or state['notices14'][review37['id']]['state']=='Aceptado'):
+                            ggnotice38=state.get('notices14',{}).get(p.get('return_notice36'),{})
+                            ggblocked38=i==6 and ggnotice38.get('gg38') and ggnotice38['state']!='Aceptado'
+                            if ggblocked38:st.warning('Pendiente de envío del correo de observaciones de Gerencia General.')
+                            if can_do and not ggblocked38 and not p.get('pending_close') and (not review37 or state['notices14'][review37['id']]['state']=='Aceptado'):
                                 saved=p.get('reopen_backup',{}).get(str(i))
-                                if saved and p.get('observation') and not p.get('review_active37'):
+                                if saved and p.get('observation') and not p.get('review_active37') and not (i==6 and state.get('notices14',{}).get(p.get('return_notice36'),{}).get('gg38')):
                                     st.info('Existe información guardada antes de devolver esta etapa. Puedes recuperarla sin volver a registrar los datos.')
                                     if i==2 and saved['data'].get('participants'):
                                         old=saved['data']['participants']['rows'];st.caption(f'{len({r["dni"] for r in old})} trabajadores · {len(old)} asignaciones recuperables')
@@ -5887,7 +5902,7 @@ elif __name__ == "__main__":
                                             why=st.text_area('Referencia de la decisión',max_chars=500,height=75,key='br150_approvalref_'+pid+'_'+str(p['revision']),placeholder='Documento o sustento de la revisión' if i<8 else 'Referencia del pago ya efectuado')
                                             check=st.checkbox(('Confirmo que revisé el bono y doy mi conformidad.' if i==6 else 'Confirmo que revisé y valido esta actividad.') if i<8 else 'Confirmo que el pago fue realizado fuera de BonoRepro.')
                                             if st.form_submit_button({5:'Validar y continuar',6:'Confirmar conformidad',7:'Aprobar incentivo',8:'Registrar pago'}[i],type='primary',use_container_width=True):
-                                                if check:perform(lambda:svc.approve14(pid,p['revision'],i,why),'Decisión registrada.')
+                                                if check:perform(lambda:svc.approve14(pid,p['revision'],i,why or ('Conformidad otorgada.' if i==6 else 'Pago del bono autorizado.' if i==7 else '')),'Decisión registrada.')
                                                 else:st.error('Confirma tu decisión.')
                                         if i>=7:st.caption('BonoRepro registra la aprobación y constancia; no realiza transferencias.')
                                     except RuleError as ex:st.warning(str(ex))
@@ -5897,14 +5912,14 @@ elif __name__ == "__main__":
                             if p['status']=='Pagado registrado':st.success('Bono finalizado · Pago registrado.')
                             else:st.info('Expediente cerrado: '+p['status']+'.')
                             if p.get('closure'):st.caption('Motivo: '+p['closure']['evidence'])
-                    if can_do and i==6 and not p.get('pending_close') and personal_enabled():review_return_ui37(p)
-                    if can_do and 1<=i<=7 and not p.get('review_active37'):
-                        with st.expander('Observar y devolver actividad anterior'):
+                    if can_do and i==6 and not p.get('pending_close') and personal_enabled() and not ggblocked38:review_return_ui37(p)
+                    if can_do and 1<=i<=7 and not p.get('review_active37') and not (i==6 and ggnotice38.get('gg38')):
+                        with st.expander('Observar y solicitar revisión a Coordinación' if i==7 else 'Observar y devolver actividad anterior'):
                             st.caption('Devolver a: '+STEPS[i-1][1]+' · '+ROLES[STEPS[i-1][2]]+' · Registrado por: '+p['done'][i-1]['actor'])
                             mode36=mail_policy146(state)['mode']
                             with st.form('return36_'+pid+str(p['revision'])):
                                 why36=st.text_area('Observaciones obligatorias',max_chars=500)
-                                to36=st.text_input('Correo del responsable anterior',value=TEST_EMAIL146 if mode36=='prueba' else '',disabled=mode36=='prueba')
+                                to36=st.text_input('Correo del responsable anterior',value=TEST_EMAIL146 if mode36=='prueba' else corporate37(p['done'][i-1]['actor']),disabled=mode36=='prueba')
                                 ok36=st.checkbox('Confirmo devolver la actividad e invalidar las validaciones posteriores.')
                                 if st.form_submit_button('Registrar observaciones y devolver',type='primary'):
                                     if not ok36:st.warning('Confirma la devolución.')
@@ -5915,10 +5930,15 @@ elif __name__ == "__main__":
                     elif rn36 and not rn36.get('return37') and rn36['state']!='Cancelado':
                         with st.expander('Notificación de devolución',expanded=rn36['state']=='Pendiente'):
                             st.write(rn36['reason36']);st.caption('Estado: '+rn36['state']+' · Para: '+', '.join(notice_delivery146(rn36)['recipients']))
-                            if rn36['state']=='Pendiente' and can_act(u,p['farm'],rn36['source_role36'],STEPS[i][2]):
+                            if rn36['state']=='Pendiente' and can_act(u,p['farm'],rn36['source_role36']):
                                 cfg36=email_config14()
+                                draft36=rn36
+                                if rn36.get('gg38'):
+                                    subject38=st.text_input('Asunto',value=review_subject37(rn36),key='ggsub_'+rn36['id'])
+                                    note38=st.text_area('Mensaje editable',value=greeting26()+',\n\nHe revisado la propuesta del bono y solicito atender las observaciones antes de proceder con su aprobación.',key='ggnote_'+rn36['id'])
+                                    draft36={**rn36,'custom_subject':subject38,'custom_note':note38,'edited147':True}
                                 if st.button('Enviar correo de observaciones',key='send_return36_'+rn36['id'],disabled=DEMO or not cfg36.get('enabled')):
-                                    try:mail_feedback21(dispatch14(svc,cfg36,rn36['id'],notice=rn36),'Correo de observaciones')
+                                    try:mail_feedback21(dispatch14(svc,cfg36,rn36['id'],notice=draft36),'Correo de observaciones')
                                     except (RuleError,StorageError) as ex:st.error(str(ex))
                     stage_mail_ui(p)
                 elif view=='Consultar':
