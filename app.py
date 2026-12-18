@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='2.2'
+VERSION144='2.3'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -2090,6 +2090,16 @@ def executive_intro195(n, codes=None):
     lot_names=', '.join(str(c) for c in (codes if codes is not None else n.get('lots',[])))
     return f'Se solicita la aprobación del bono correspondiente al {stage}, lotes {lot_names}, con validación de Producción y conformidad de Control de Gestión.'
 
+def closure_notice23(n):
+    return n.get('activity')==STEPS[0][1] and n.get('action') in ('Actividad completada','Actividad validada')
+
+def closure_intro23(n):
+    return f"Buenos días,\n\nSe comunica la confirmación del cierre de los lotes correspondientes a {n['type']} de la granja {n['farm']}, dando inicio al proceso de gestión del bono de reproductoras."
+
+def closure_subject23(n):
+    stage={TYPES[1]:'Producción I',TYPES[2]:'Producción II'}.get(n['type'],n['type'])
+    return f"Cierre de lotes confirmado | {n['farm']} | {stage} | {mail_period146(n['period'])}"
+
 def message14(cfg,n,recipients):
     sender=cfg.get('sender','');url=cfg.get('app_url','')
     if not email14_valid(sender):raise RuleError('Remitente inválido.')
@@ -2208,6 +2218,25 @@ def message14(cfg,n,recipients):
         detail_rows=''.join(f'<tr><td width="32%" style="padding:9px;border-bottom:1px solid #DFE8F2;color:#526B80">{h(k)}</td><td style="padding:9px;border-bottom:1px solid #DFE8F2">{h(v)}</td></tr>' for k,v in details)
         rich=f'''<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"></head><body style="margin:0;background:#F1F5F9;font-family:Arial,Helvetica,sans-serif;color:#263B52"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#F1F5F9"><tr><td align="center" style="padding:20px 8px"><table role="presentation" width="760" cellspacing="0" cellpadding="0" bgcolor="#FFFFFF" style="width:100%;max-width:760px"><tr><td bgcolor="#094780" style="padding:26px;color:#FFFFFF"><div style="font-size:11px;font-weight:bold">GRUPO DON POLLO · GESTIÓN HUMANA</div><div style="font-size:27px;font-weight:bold;margin-top:10px">{heading}</div><div style="font-size:16px;margin-top:6px">Bono de reproductoras</div><div style="font-size:13px;color:#DCE8F4;margin-top:8px">{h(n['farm'])} | {h(stage)} | {h(period)}</div></td></tr><tr><td bgcolor="#ED701B" height="4" style="font-size:1px;line-height:4px">&nbsp;</td></tr><tr><td style="padding:24px;font-size:14px;line-height:1.6">{warning}<p style="color:#12846B;font-weight:bold">{ "Registro de prueba" if is_test else "Pago registrado · Cierre de gestión" }</p><p style="margin:0 0 20px">{note_html}</p><table role="presentation" width="100%" cellspacing="0" cellpadding="14" bgcolor="#F1F5F9"><tr><td colspan="2" style="color:#526B80;font-size:12px;font-weight:bold">{amount_label}<div style="font-size:34px;color:#094780;font-weight:bold;line-height:1.3">{money(x['net'])}</div></td></tr><tr><td width="50%" style="border-top:1px solid #DCE5ED;color:#526B80;font-size:12px">Beneficiarios autorizados<div style="font-size:25px;font-weight:bold;color:#094780">{x['count']}</div></td><td style="border-top:1px solid #DCE5ED;color:#526B80;font-size:12px">Lotes comprendidos<div style="font-size:25px;font-weight:bold;color:#094780">{x['lots']}</div></td></tr></table><h3 style="color:#094780;font-size:16px;margin:24px 0 8px">Detalle del cierre</h3><table width="100%" cellspacing="0" cellpadding="0">{detail_rows}</table><h3 style="color:#094780;font-size:16px">Trazabilidad del proceso</h3><p style="color:#12846B">✓ Participantes y asistencia<br>✓ Cálculo y validación del bono<br>✓ Conformidad y aprobación gerencial<br>✓ Registro de pago por Gestión Humana</p><table role="presentation" width="100%" cellspacing="0" cellpadding="12" style="margin-top:20px;border:1px solid #DCE5ED"><tr><td><b style="color:#094780">Consolidado final de pago</b><br><span style="font-size:12px;color:#526B80">{x['count']} beneficiarios · Archivo Excel adjunto</span><br><span style="font-size:12px;color:#094780">{h(filename)}</span></td></tr></table><p style="margin-top:24px">Saludos cordiales,<br><b>Gerencia de Gestión Humana</b></p></td></tr><tr><td align="center" bgcolor="#E8F0F7" style="padding:12px;font-size:11px;color:#526B80">BonoRepro · Grupo Don Pollo</td></tr></table></td></tr></table></body></html>'''
         body=('PRUEBA — No confirma ningún pago.\n\n' if is_test else '')+note+f'\n\n{heading} | {n["farm"]} | {stage} | {period}\n{amount_label}: {money(x["net"])}\nBeneficiarios autorizados: {x["count"]}\nLotes comprendidos: {x["lots"]}\nLotes: {lot_names}\nExcel adjunto: {filename}\n\nSaludos cordiales,\nGerencia de Gestión Humana'
+    if closure_notice23(n):
+        subject=prefix+(n.get('custom_subject') or closure_subject23(n))
+        note=str(n.get('custom_note',closure_intro23(n)))
+        note_html=_html.escape(note).replace('\n','<br>')
+        warning='<p style="color:#A65A16;font-weight:bold">PRUEBA — No constituye una notificación oficial.</p>' if is_test else ''
+        count=completed if isinstance(completed,int) and 0<=completed<=9 else 1
+        percent=round(count/9*100)
+        codes=list(n['lots']); lot_rows=[]
+        for start in range(0,len(codes),3):
+            cells=''.join(f'<td width="33%" align="center" bgcolor="#FFFFFF" style="border:1px solid #DFE8F2;padding:12px"><span style="color:#12846B;font-size:18px">✓</span><br><b style="font-size:22px;color:#094780">{h(code)}</b><br><span style="font-size:12px;color:#526B80">Confirmado</span></td>' for code in codes[start:start+3])
+            lot_rows.append('<tr>'+cells+'<td></td>'*(3-len(codes[start:start+3]))+'</tr>')
+        steps_html=''.join(f'<td align="center" style="font-size:18px;color:{"#12846B" if i<count else "#ED701B" if i==count else "#AAB8C5"}">{"✓" if i<count else "◉" if i==count else "○"}<br><span style="font-size:11px;color:#526B80">{i+1}</span></td>' for i in range(9))
+        try: late=dt.date.fromisoformat(n.get('due','')[:10])<now().date()
+        except (ValueError,TypeError): late=False
+        alert='<p style="color:#A65A16;font-size:12px;margin-bottom:0">⚠ Actividad fuera del plazo programado</p>' if late and not closed else ''
+        next_title='Habilitar lotes para el cálculo del bono' if next_name==STEPS[1][1] else next_name
+        owner='Gerencia de Planeamiento Estratégico' if next_name==STEPS[1][1] else responsible
+        rich=f'''<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"></head><body style="margin:0;background:#F1F5F9;font-family:Arial,Helvetica,sans-serif;color:#263B52"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#F1F5F9"><tr><td align="center" style="padding:20px 8px"><table role="presentation" width="760" cellpadding="0" cellspacing="0" bgcolor="#FFFFFF" style="width:100%;max-width:760px"><tr><td bgcolor="#094780" style="padding:26px;color:#FFFFFF"><div style="font-size:11px;font-weight:bold">GRUPO DON POLLO · GERENCIA DE PRODUCCIÓN</div><div style="font-size:27px;font-weight:bold;margin-top:10px">Cierre de lotes confirmado</div><div style="font-size:16px;margin-top:6px">Bono de reproductoras</div><div style="font-size:13px;color:#DCE8F4;margin-top:8px">{h(n['farm'])} | {h(n['type'])} | {h(period)}</div></td></tr><tr><td bgcolor="#ED701B" height="4" style="font-size:1px;line-height:4px">&nbsp;</td></tr><tr><td style="padding:24px;font-size:14px;line-height:1.6">{warning}<p style="margin:0 0 20px">{note_html}</p><table role="presentation" width="100%" cellpadding="16" cellspacing="0" bgcolor="#F1F5F9"><tr><td><span style="font-size:12px;font-weight:bold;color:#526B80">LOTES CONFIRMADOS</span><div style="font-size:32px;font-weight:bold;color:#094780">{len(codes)} lotes</div><table role="presentation" width="100%" cellspacing="6" cellpadding="0">{''.join(lot_rows)}</table></td></tr></table><h3 style="color:#094780;font-size:16px;margin:24px 0 8px">Avance del proceso</h3><table width="100%"><tr><td>{count} de 9 actividades completadas</td><td align="right" style="font-weight:bold;color:#094780">{percent}%</td></tr></table><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td width="{percent}%" bgcolor="#094780" height="8" style="font-size:1px">&nbsp;</td><td bgcolor="#E2E8F0" height="8" style="font-size:1px">&nbsp;</td></tr></table><table role="presentation" width="100%" cellpadding="5"> <tr>{steps_html}</tr></table><h3 style="color:#094780;font-size:16px;margin:24px 0 8px">Siguiente actividad</h3><table role="presentation" width="100%" cellpadding="14" cellspacing="0" style="border:1px solid #DFE8F2"><tr><td><b style="color:#094780">{h(next_title)}</b><br><span style="color:#526B80">{h(owner)}</span><hr style="border:0;border-top:1px solid #DFE8F2">Fecha programada: <b>{h(planned)}</b>{alert}</td></tr></table><p>Favor continuar con la siguiente actividad del proceso, conforme a la programación establecida.</p><p style="margin-top:24px">Saludos cordiales,<br><b>Gerencia de Producción</b><br>Área de Reproductoras</p></td></tr><tr><td align="center" bgcolor="#E8F0F7" style="padding:12px;font-size:11px;color:#526B80">BonoRepro · Grupo Don Pollo<br>Registro: {h(when)}</td></tr></table></td></tr></table></body></html>'''
+        body=('PRUEBA — No constituye una notificación oficial.\n\n' if is_test else '')+note+f'\n\nLotes confirmados: {", ".join(codes)}\nAvance: {count}/9 ({percent}%)\nSiguiente actividad: {next_title}\nResponsable: {owner}\nFecha programada: {planned}'+('\nActividad fuera del plazo programado' if late and not closed else '')+'\n\nFavor continuar con la siguiente actividad del proceso, conforme a la programación establecida.\n\nSaludos cordiales,\nGerencia de Producción\nÁrea de Reproductoras'
     msg=EmailMessage();msg['Subject']=subject;msg['From']=sender;msg['To']=', '.join(recipients);msg['Message-ID']=f'<bonorepro-{n["id"]}@{sender.split("@")[1]}>';msg.set_content(body,cte='quoted-printable');msg.add_alternative(rich,subtype='html',cte='quoted-printable')
     cc=edited_cc(';'.join(n.get('cc',[])),recipients)
     if cc:msg['Cc']=', '.join(cc)
@@ -4136,7 +4165,7 @@ elif __name__ == "__main__":
         step=len(p['done']);nid=pending['notice'];n=state.get('notices14',{}).get(nid)
         if not n or not can_act(u,p['farm'],STEPS[step][2]):return
         with st.expander('Notificar actividad realizada por correo',expanded=True):
-            st.markdown('**Confirmación de pago**' if paid_notice1911(n) else '**Actividad completada: '+STEPS[step][1]+'**')
+            st.markdown('**Cierre de lotes confirmado**' if closure_notice23(n) else '**Confirmación de pago**' if paid_notice1911(n) else '**Actividad completada: '+STEPS[step][1]+'**')
             d=notice_delivery146(n);mode=d['mode'];cfg=email_config14()
             st.caption('Siguiente responsable: '+ROLES.get(n.get('next_role146',n['role']),'—')+' · '+MAIL_MODES146[mode])
             if n['state']!='Pendiente':
@@ -4148,8 +4177,10 @@ elif __name__ == "__main__":
             raw=st.text_area('Para (correos corporativos)',value='; '.join(d['recipients']),key='mail_to_'+nid)
             raw_cc=st.text_area('CC (con copia)',key='mail_cc_'+nid,placeholder='correo@donpollo.pe; otro@donpollo.pe')
             if mode=='prueba':st.caption('Prueba: asunto [PRUEBA]. En Cálculo del bono se adjunta el Excel real; verifica los destinatarios corporativos.')
-            subject=st.text_input('Asunto',value=(f"Bono pagado | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if paid_notice1911(n) else f"Autorización de pago de bono | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if payment_notice198(n) else f"Solicitud de aprobación de bono | {n['farm']} | {mail_period146(n['period'])}" if executive_notice193(n) else f"BonoRepro | {'Rectificación · ' if n.get('action')=='Rectificación registrada' else ''}{n['activity']} | {n['farm']} | {mail_period146(n['period'])}"),max_chars=180,key='mail_sub_'+nid)
-            if paid_notice1911(n):
+            subject=st.text_input('Asunto',value=(closure_subject23(n) if closure_notice23(n) else f"Bono pagado | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if paid_notice1911(n) else f"Autorización de pago de bono | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if payment_notice198(n) else f"Solicitud de aprobación de bono | {n['farm']} | {mail_period146(n['period'])}" if executive_notice193(n) else f"BonoRepro | {'Rectificación · ' if n.get('action')=='Rectificación registrada' else ''}{n['activity']} | {n['farm']} | {mail_period146(n['period'])}"),max_chars=180,key='mail_sub_'+nid)
+            if closure_notice23(n):
+                note=st.text_area('Mensaje del correo (editable)',value=closure_intro23(n),max_chars=4000,height=150,key='mail_closure23_'+nid)
+            elif paid_notice1911(n):
                 note=st.text_area('Mensaje del correo (editable)',value=paid_intro1911(n),max_chars=4000,height=180,key='mail_paid1911_'+nid)
             elif payment_notice198(n):
                 note=st.text_area('Mensaje del correo (editable)',value=payment_intro198(n),max_chars=4000,height=150,key='mail_intro198_'+nid)
