@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='3.6'
+VERSION144='3.7'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -172,8 +172,9 @@ class SQLiteStore:
         with closing(self._connect()) as c: return [json.loads(r[0]) for r in c.execute('SELECT body FROM events ORDER BY seq')]
     def commit(self,builder):
         with closing(self._connect()) as c, c:
-            c.execute('BEGIN IMMEDIATE'); ev=[json.loads(r[0]) for r in c.execute('SELECT body FROM events ORDER BY seq')]; s=replay(ev); e=builder(s); apply(s,e)
-            c.execute('INSERT INTO events(id,body) VALUES (?,?)',(e['event_id'],json.dumps(e,ensure_ascii=False))); return e
+            c.execute('BEGIN IMMEDIATE'); ev=[json.loads(r[0]) for r in c.execute('SELECT body FROM events ORDER BY seq')]; s=replay(ev); built=builder(s); batch=built if isinstance(built,list) else [built]
+            for e in batch:apply(s,e)
+            c.executemany('INSERT INTO events(id,body) VALUES (?,?)',[(e['event_id'],json.dumps(e,ensure_ascii=False)) for e in batch]); return batch[-1]
 
 class SheetsStore:
     """Solo RT1_*. Un proceso escritor. Sheets no ofrece compare-and-swap."""
@@ -223,18 +224,19 @@ class SheetsStore:
         return read_rows(result[1].get('values',[]))
     def commit(self,builder):
         with self.lock:
-            s=replay(self.events(True)); e=builder(s); apply(s,e)
-            ref=e['event_id'][:8]
+            s=replay(self.events(True)); built=builder(s); batch=built if isinstance(built,list) else [built]
+            for e in batch:apply(s,e)
+            e=batch[-1];ref=e['event_id'][:8]
             meta=self._read_retry(self.sheets)
             if 'RT1_Registro' not in meta:raise StorageError('No se encontró RT1_Registro. No se realizó la escritura.')
             sid=meta['RT1_Registro'].id
             try:
-                self.book.batch_update({'requests':[{'appendCells':{'sheetId':sid,'rows':[self.cells(row_of(e))],'fields':'userEnteredValue'}}]})
+                self.book.batch_update({'requests':[{'appendCells':{'sheetId':sid,'rows':[self.cells(row_of(x)) for x in batch],'fields':'userEnteredValue'}}]})
             except Exception as exc:
                 # Never repeat an append automatically, including when the API timed out.
                 try:
                     events=self.events(True); replay(events)
-                    if any(x==e for x in events): return e
+                    if all(any(x==b for x in events) for b in batch): return e
                 except Exception: pass
                 status=getattr(getattr(exc,'response',None),'status_code',None) or getattr(exc,'code',None)
                 if status in (401,403): msg='Google rechazó la escritura. Revisa los permisos de edición de la cuenta de servicio.'
@@ -244,7 +246,7 @@ class SheetsStore:
                 raise StorageError(f'{msg} Referencia {ref}. No se reenvió automáticamente.') from exc
             try:
                 confirmed=self.events(True); replay(confirmed)
-                if any(x==e for x in confirmed): return e
+                if all(any(x==b for x in confirmed) for b in batch): return e
             except StorageError as exc:
                 raise StorageError(f'Google respondió al guardado, pero no se pudo verificar el registro. Actualiza la vista. Referencia {ref}.') from exc
             raise StorageError(f'No aparece el cambio en el diario. Actualiza la vista. Referencia {ref}.')
@@ -2098,7 +2100,7 @@ def edited_cc(raw,recipients):
 def executive_intro195(n, codes=None):
     stage='cierre de Levante' if n['type']==TYPES[0] else str(n['type'])
     lot_names=', '.join(str(c) for c in (codes if codes is not None else n.get('lots',[])))
-    return f'{greeting26()},\n\nSolicitamos la aprobación del bono correspondiente al {stage}, lotes {lot_names}, con validación de Producción y conformidad de Planeamiento Estratégico.'
+    return f'{greeting26()},\n\nSolicitamos la aprobación del bono correspondiente al {stage}, lotes {lot_names}, con validación de Producción y conformidad de Control de Gestión. El importe y los beneficiarios se detallan a continuación para su aprobación.'
 
 def closure_notice23(n):
     return n.get('activity')==STEPS[0][1] and n.get('action') in ('Actividad completada','Actividad validada')
@@ -2356,7 +2358,7 @@ def message14(cfg,n,recipients):
         executive_text=n.get('custom_note') if n.get('edited147') and 'custom_note' in n else executive_intro195(n,[r['code'] for r in lots])
         executive_text=refresh_greeting26(executive_text,salute)
         executive_html=_html.escape(executive_text,quote=True).replace('\r\n','\n').replace('\r','\n').replace('\n','<br>')
-        rich=f'<html><body style="font-family:Arial;color:#263B52;background:#F1F5F9"><table width="100%" cellpadding="18" cellspacing="0" bgcolor="#FFFFFF" style="max-width:800px;margin:auto"><tr><td bgcolor="#094780" style="color:white"><small>GRUPO DON POLLO | GERENCIA DE PLANEAMIENTO ESTRATÉGICO</small><h2>Solicitud de aprobación de bono</h2>{h(stage)} · {h(n["farm"])} · {h(period)}</td></tr><tr><td bgcolor="#ED701B" height="4" style="padding:0;font-size:1px">&nbsp;</td></tr><tr><td>{warning}<p style="line-height:1.6">{executive_html}</p><table width="100%" cellpadding="14" bgcolor="#F1F5F9"><tr><td>IMPORTE NETO PROPUESTO<h1 style="color:#094780">{money(x["net"])}</h1>{x["count"]} beneficiarios con pago · {x["lots"]} lotes</td></tr></table><h3 style="color:#094780">01. Distribución económica por lote</h3><table width="100%" cellspacing="0">{head(["Lote","Bono base","Importe a pagar","% del total"])}{lr}</table><h3 style="color:#094780">02. Distribución económica por cargo</h3><table width="100%" cellspacing="0">{head(["Cargo","Importe a pagar","% del total"])}{gr}</table><p style="margin-top:24px;line-height:1.6">Se adjunta el resumen ejecutivo y el detalle de pago para su aprobación.</p><p>Saludos cordiales,<br><b>Gerencia de Planeamiento Estratégico</b></p></td></tr>{footer27}</table></body></html>'
+        rich=f'<html><body style="font-family:Arial;color:#263B52;background:#F1F5F9"><table width="100%" cellpadding="18" cellspacing="0" bgcolor="#FFFFFF" style="max-width:800px;margin:auto"><tr><td bgcolor="#094780" style="color:white"><small>GRUPO DON POLLO | GERENCIA DE PLANEAMIENTO ESTRATÉGICO</small><h2>Solicitud de aprobación de bono</h2>{h(stage)} · {h(n["farm"])} · {h(period)}</td></tr><tr><td bgcolor="#ED701B" height="4" style="padding:0;font-size:1px">&nbsp;</td></tr><tr><td>{warning}<p style="line-height:1.6">{executive_html}</p><table width="100%" cellpadding="14" bgcolor="#F1F5F9"><tr><td>IMPORTE NETO PROPUESTO<h1 style="color:#094780">{money(x["net"])}</h1>{x["count"]} beneficiarios con pago · {x["lots"]} lotes</td></tr></table><h3 style="color:#094780">Distribución económica por lote</h3><table width="100%" cellspacing="0">{head(["Lote","Bono base","Importe a pagar","% del total"])}{lr}</table><h3 style="color:#094780">Distribución económica por cargo</h3><table width="100%" cellspacing="0">{head(["Cargo","Importe a pagar","% del total"])}{gr}</table><p style="margin-top:24px;line-height:1.6">Se adjunta el resumen ejecutivo y el detalle de pago para su aprobación.</p><p>Saludos cordiales,<br><b>Gerencia de Planeamiento Estratégico</b></p></td></tr>{footer27}</table></body></html>'
         body=('PRUEBA — No constituye solicitud oficial.\n' if is_test else '')+executive_text+'\n\n'+f'Solicitud de aprobación de bono | {stage} | {n["farm"]} | {period}\nLotes: {lot_names}\nImporte neto propuesto: {money(x["net"])}\nBeneficiarios con pago: {x["count"]}\nDistribución por lote:\n'+'\n'.join(f'{r["genetic"]} {r["code"]}: {money(r["net"])} ({share(r["net"])})' for r in lots)+'\nDistribución por cargo:\n'+'\n'.join(f'{k}: {money(v)}' for k,v in sorted(x['groups'].items()))+'\n\nSe adjunta el resumen ejecutivo y el detalle de pago para su aprobación.\n\nSaludos cordiales,\nGerencia de Planeamiento Estratégico'
     if payment_notice198(n) and n.get('executive193'):
         x=n['executive193']; money=lambda v:f'S/ {v:,.2f}'
@@ -2437,6 +2439,7 @@ def message14(cfg,n,recipients):
         note=refresh_greeting26(n.get('custom_note',calculation_intro33(n)),salute);filename=n['attachments'][0][0]
         validated=validation_notice35(n)
         heading='Bono validado' if validated else 'Cálculo del bono rectificado' if n.get('action')=='Rectificación registrada' else 'Cálculo del bono finalizado'
+        if n.get('subsanation37'):heading='Observaciones subsanadas'
         warning='<p style="color:#A65A16;font-weight:bold">PRUEBA — No autoriza ningún pago.</p>' if is_test else ''
         money=lambda v:f'S/ {v:,.2f}'
         def fmt33(v,f):
@@ -2469,6 +2472,11 @@ def message14(cfg,n,recipients):
         if validated:
             body=body.replace('Neto calculado:', 'Importe validado:').replace('\n\nResultados productivos:\n'+'\n'.join(lines),'\n\nValidación registrada por Producción.')
             if x.get('validation',{}).get('evidence'):body+='\nObservaciones: '+str(x['validation']['evidence'])
+    if n.get('subsanation37'):
+        r=n['subsanation37'];route='Conservar validación de Producción: datos y resultados sin cambio. Continúa Coordinación.' if r['direct'] else 'Los datos o resultados cambiaron: requiere nueva validación de Producción.'
+        detail=f'<h3 style="color:#094780">Resumen de subsanación</h3><p><b>Observaciones:</b> {h(r["reason"])}<br><b>Corrección:</b> {h(r["correction"])}</p><table width="100%" cellpadding="8" bgcolor="#F1F5F9"><tr><td>Anterior<br><b>S/ {r["net_before"]:,.2f}</b></td><td>Actual<br><b>S/ {r["net_after"]:,.2f}</b></td><td>Variación<br><b>S/ {r["net_after"]-r["net_before"]:+,.2f}</b></td></tr></table><p>{h(route)}</p>'
+        rich=rich.replace('<h3 style="color:#094780;font-size:16px;margin:23px 0 9px">Resultados productivos por lote',detail+'<h3 style="color:#094780;font-size:16px;margin:23px 0 9px">Resultados productivos por lote',1)
+        body+=f'\n\nObservaciones: {r["reason"]}\nCorrección: {r["correction"]}\nAnterior: S/ {r["net_before"]:,.2f} | Actual: S/ {r["net_after"]:,.2f} | Variación: S/ {r["net_after"]-r["net_before"]:+,.2f}\n{route}'
     if n.get('return36'):
         heading='Bono observado' if actual==STEPS[5][1] else 'Actividad devuelta para corrección'
         subject=prefix+(n.get('custom_subject') or f"{heading} | {n['farm']} | {n['type']} | {period}")
@@ -2476,6 +2484,13 @@ def message14(cfg,n,recipients):
         warning='<p style="color:#A65A16"><b>PRUEBA — No constituye una notificación oficial.</b></p>' if is_test else ''
         rich=f'''<html><body style="font-family:Arial;color:#263B52;font-size:14px"><table width="100%" cellpadding="16" cellspacing="0"><tr><td bgcolor="#094780" style="color:white"><b>GRUPO DON POLLO · {h(signature.upper())}</b><h2>{h(heading)}</h2>{h(n['farm'])} · {h(n['type'])} · {h(period)}</td></tr><tr><td>{warning}<p>{h(salute)},</p><p>{h(intro)}</p><p><b>Lotes:</b> {h(', '.join(n['lots']))}</p><h3 style="color:#094780">Observaciones</h3><p style="background:#FFF4E5;padding:12px">{h(reason)}</p><h3 style="color:#094780">Acciones requeridas</h3><p>Revisar las observaciones, corregir la información y remitir nuevamente para revisión.</p><p><b>Actividad devuelta:</b> {h(next_name)}<br><b>Responsable anterior:</b> {h(n['previous36'])}</p>{tracking24()}{link or f'<p><a href="{h(url)}">Acceder a BonoRepro</a></p>'}<p>Saludos cordiales,<br><b>{signature_html}</b></p></td></tr>{footer27}</table></body></html>'''
         body=warning.replace('<p style="color:#A65A16"><b>','').replace('</b></p>','')+'\n'+salute+',\n\n'+intro+'\nObservaciones: '+reason+'\nActividad devuelta: '+next_name+'\nResponsable anterior: '+n['previous36']+'\nAvance: '+progress+'\n'+url+'\nSaludos cordiales,\n'+signature_text
+    if n.get('return37'):
+        heading='Bono observado · Control de Gestión';subject=prefix+(n.get('custom_subject') or review_subject37(n))
+        note=refresh_greeting26(n.get('custom_note') or review_intro37(n),salute)
+        names=[name for name,_ in n.get('attachments',[])]
+        warning='<p style="color:#A65A16"><b>PRUEBA — No autoriza ningún pago.</b></p>' if is_test else ''
+        rich=f'''<html><body style="font-family:Arial,Helvetica,sans-serif;color:#263B52;background:#F1F5F9"><table width="100%" cellpadding="18" cellspacing="0" bgcolor="#FFFFFF" style="max-width:800px;margin:auto"><tr><td bgcolor="#094780" style="color:white"><small>GRUPO DON POLLO · GERENCIA DE PLANEAMIENTO ESTRATÉGICO</small><h2>{h(heading)}</h2>{h(n['farm'])} · {h(n['type'])} · {h(period)}</td></tr><tr><td bgcolor="#ED701B" height="3" style="padding:0"></td></tr><tr><td style="font-size:14px;line-height:1.6">{warning}<p>{_html.escape(note).replace(chr(10),'<br>')}</p><p><b>Lotes:</b> {h(', '.join(n['lots']))}<br><b>Importe en revisión:</b> S/ {n['review_net37']:,.2f}</p><h3 style="color:#094780">Observaciones registradas</h3><p style="background:#FFF4E5;padding:12px">{h(n['reason36'])}</p><h3 style="color:#094780">Documentos de revisión</h3><p>{'<br>'.join(h(name) for name in names)}</p>{tracking24()}{link or f'<p><a href="{h(url)}">Acceder a BonoRepro</a></p>'}<p>Saludos cordiales,<br><b>Gerencia de Planeamiento Estratégico</b></p></td></tr>{footer27}</table></body></html>'''
+        body=('PRUEBA — No autoriza ningún pago.\n\n' if is_test else '')+note+f"\n\nLotes: {', '.join(n['lots'])}\nImporte en revisión: S/ {n['review_net37']:,.2f}\nObservaciones: {n['reason36']}\nAdjuntos: {', '.join(names)}\nAcceder a BonoRepro: {url}\n\nSaludos cordiales,\nGerencia de Planeamiento Estratégico"
     rich=uniform_mail34(rich.replace('{footer27}',footer27))
     body=body.rstrip()+'\n\nBonoRepro · Grupo Don Pollo\nUna solución digital de la Gerencia de Planeamiento Estratégico\nAutomatización · Gestión · Trazabilidad'
     from email.utils import format_datetime
@@ -2522,11 +2537,15 @@ def calculation_notice191(n):
     return n.get('activity') in ('Cálculo del bono','Enviar herramienta') and n.get('action') in ('Actividad completada','Rectificación registrada')
 
 def calculation_subject33(n):
+    if n.get('subsanation37'):return f"Observaciones subsanadas | {n['farm']} | {n['type']} | {mail_period146(n['period'])}"
     if validation_notice35(n):return f"Bono validado | {n['farm']} | {n['type']} | {mail_period146(n['period'])}"
     label='Cálculo del bono rectificado' if n.get('action')=='Rectificación registrada' else 'Cálculo del bono finalizado'
     return f"{label} | {n['farm']} | {n['type']} | {mail_period146(n['period'])}"
 
 def calculation_intro33(n):
+    if n.get('subsanation37'):
+        target='Coordinación de Control de Gestión para su conformidad' if n['subsanation37']['direct'] else 'Producción para una nueva validación de los resultados'
+        return f"{greeting26()},\n\nHemos atendido las observaciones registradas por Coordinación y actualizado el cálculo del bono de reproductoras de {n['farm']}. Adjuntamos el Excel completo corregido para la revisión de {target}."
     if validation_notice35(n):return f"{greeting26()},\n\nHemos concluido la revisión y validación del cálculo del bono de reproductoras, correspondiente a {n['type']} de la granja {n['farm']}.\n\nAdjuntamos el consolidado validado para continuar con el proceso de conformidad y posterior aprobación por Gerencia General."
     action='Hemos actualizado el cálculo' if n.get('action')=='Rectificación registrada' else 'Hemos concluido el cálculo'
     return f"{greeting26()},\n\n{action} del bono de reproductoras correspondiente a {n['farm']}, lotes {', '.join(map(str,n['lots']))}. Adjuntamos el Excel completo con los resultados productivos, participación, asistencia y distribución individual. Favor revisar los resultados y registrar la validación de Producción."
@@ -2631,10 +2650,19 @@ def calculation_package33(state,n,user):
                 if isinstance(cell.value,str):cell.data_type='s'
                 if cell.row==1:cell.fill=PatternFill('solid',fgColor='094780');cell.font=Font(bold=True,color='FFFFFF')
         control['B3'].number_format='#,##0.00';control.column_dimensions['A'].width=32;control.column_dimensions['B'].width=85;control.freeze_panes='B2'
+    if n.get('subsanation37'):
+        r=n['subsanation37'];q=w.create_sheet('Subsanación CG',0)
+        for row in [('Concepto','Resultado'),('Observaciones',r['reason']),('Corrección',r['correction']),('Importe anterior S/',r['net_before']),('Importe actualizado S/',r['net_after']),('Variación S/',cents13(r['net_after']-r['net_before'])),('Siguiente revisión','Coordinación; se conserva validación de Producción' if r['direct'] else 'Nueva validación de Producción')]:q.append(row)
+        for row in q:
+            for c in row:
+                if isinstance(c.value,str):c.data_type='s'
+                if c.row==1:c.fill=PatternFill('solid',fgColor='094780');c.font=Font(bold=True,color='FFFFFF')
+        q.column_dimensions['A'].width=32;q.column_dimensions['B'].width=100
+        if r['direct']:sh['B8']='Subsanado · Validación de Producción conservada · Pendiente de conformidad.'
     sh.freeze_panes='B2';w.active=0
     buf=io.BytesIO();w.save(buf);w.close();blob=buf.getvalue()
     if len(blob)>2_000_000:raise RuleError('El Excel supera el límite de 2 MB.')
-    return [(friendly_filename(pr,'Bono_Validado' if validated else 'Calculo_Completo_Bono'),blob)],summary
+    return [(friendly_filename(pr,'Bono_Validado' if validated else 'Calculo_Subsanado' if n.get('subsanation37') else 'Calculo_Completo_Bono'),blob)],summary
 
 def calculation_attachment191(state,n,user):
     return calculation_package33(state,n,user)[0] if calculation_notice191(n) else []
@@ -2727,6 +2755,16 @@ def dispatch14(svc,cfg,nid,admin_only=False,transport=send14,notice=None):
     if cfg.get('enabled') is not True:raise RuleError('Correo desactivado en Secrets.')
     n=notice if notice is not None else svc.state()['notices14'].get(nid)
     if not n or n['id']!=nid or n['state']!='Pendiente':raise RuleError('Aviso no pendiente.')
+    # Resolve new review notices from the journal even if the supplied draft is altered.
+    current=svc.state(); authoritative=current['notices14'].get(nid)
+    if authoritative and (authoritative.get('return37') or authoritative.get('subsanation37')):
+        if authoritative['revision']!=n['revision'] or authoritative['state']!='Pendiente':raise RuleError('Aviso desactualizado.')
+        n={**authoritative,'delivery146':{**notice_delivery146(authoritative),'recipients':notice_delivery146(n)['recipients']},'cc':n.get('cc',[]),'custom_subject':n.get('custom_subject',''),'custom_note':n.get('custom_note',review_intro37(authoritative) if authoritative.get('return37') else calculation_intro33(authoritative))}
+    if n.get('return37'):
+        actual=authoritative
+        if not actual or actual['revision']!=n['revision'] or actual['state']!='Pendiente':raise RuleError('Aviso desactualizado.')
+        attachments=review_package37(current,actual,svc.user)
+        n={**actual,'delivery146':n['delivery146'],'cc':n.get('cc',[]),'custom_subject':n.get('custom_subject',''),'custom_note':n.get('custom_note',''),'attachments':attachments,'edited147':True}
     if paid_notice1911(n) or payment_notice198(n) or executive_notice193(n) or calculation_notice191(n) or participants_notice30(n) or attendance_notice32(n):
         current=svc.state(); actual=current['notices14'].get(nid)
         if not actual or actual['revision']!=n['revision'] or actual['state']!='Pendiente':raise RuleError('Aviso desactualizado.')
@@ -2738,9 +2776,15 @@ def dispatch14(svc,cfg,nid,admin_only=False,transport=send14,notice=None):
             attachments,summary=participants_package30(current,actual,svc.user);n={**n,'attachments':attachments,'participants30':summary,'edited147':True}
         else:
             attachments,summary=calculation_package33(current,actual,svc.user);n={**n,'attachments':attachments,'calculation33':summary,'edited147':True}
+            if actual.get('subsanation37'):
+                n={**actual,'delivery146':n['delivery146'],'cc':n.get('cc',[]),'custom_subject':n.get('custom_subject',''),'custom_note':n.get('custom_note',calculation_intro33(actual)),'attachments':attachments,'calculation33':summary,'edited147':True}
         recipients_check=route14(cfg,n)+n.get('cc',[])
         if any(not email14_valid(a) or not a.lower().endswith('@donpollo.pe') for a in recipients_check):raise RuleError('El Excel contiene datos personales: solo destinatarios corporativos.')
-    recipients=route14(cfg,n);message14(cfg,n,recipients)
+    recipients=route14(cfg,n)
+    if n.get('return37') or n.get('subsanation37'):
+        if any(not corporate37(a) for a in recipients+n.get('cc',[])):raise RuleError('Solo destinatarios corporativos.')
+        if notice_delivery146(n)['mode']=='prueba' and (recipients!=[TEST_EMAIL146] or n.get('cc')):raise RuleError('En prueba solo se permite el buzón de prueba, sin copias.')
+    message14(cfg,n,recipients)
     mode=notice_delivery146(n)['mode']
     claim=svc.mail_event14(nid,n['revision'],'MAIL_CLAIM14',{'recipients':recipients,'mode146':mode,**({'edited147':True,'cc':n.get('cc',[]),'subject':n.get('custom_subject',''),'note':n.get('custom_note',''),'attachments':[name for name,_ in n.get('attachments',[])]} if n.get('edited147') else {})},admin_only)
     try:
@@ -2925,8 +2969,9 @@ class MemoryStore145:
     def commit(self,builder):
         from copy import deepcopy
         with self.lock:
-            state=replay(self.events());e=builder(state);apply(state,e)
-            self.entries.append(deepcopy(e));return e
+            state=replay(self.events());built=builder(state);batch=built if isinstance(built,list) else [built]
+            for e in batch:apply(state,e)
+            self.entries.extend(deepcopy(batch));return batch[-1]
 
 def activity_status145(pr,i,today=None):
     done=len(pr['done'])
@@ -3614,6 +3659,188 @@ class Service(_Service20_prev):
             data={'version':RT13,'motor':RT20,'records':records2,'net':calc['net'],'reference':ref,'participant_revision':pr['participants']['revision'],'attendance_revision':pr['attendance']['revision']}
             return checked_event('COMPLETE',pid,expected+1,self.user,pr['farm'],{'step':4,'evidence':'Cálculo de Producción: '+ref,'data':data})
         return self.store.commit(build)
+
+# ---------- V3.7: revisión de Coordinación, evidencia y subsanación ----------
+import copy
+MAX_REVIEW37=1_800_000
+NOTICE_KINDS146=(*NOTICE_KINDS146,'RETURN_CALC37')
+
+def review_subject37(n):
+    return f"Bono observado | {n['farm']} | {n['type']} | {mail_period146(n['period'])}"
+
+def review_intro37(n):
+    return f"{greeting26()},\n\nDurante la revisión de Control de Gestión hemos identificado observaciones al cálculo del bono de reproductoras. Solicitamos su atención y subsanación en BonoRepro. Una vez corregidas, remitir el cálculo actualizado para la revisión correspondiente."
+
+def review_note37(value):
+    return clean(' '.join(str(value or '').split()),'Observaciones',500)
+
+def corporate37(value):
+    value=str(value or '').strip().lower()
+    return value if email14_valid(value) and value.endswith('@donpollo.pe') else ''
+
+def review_dest37(raw,mode):
+    if mode=='prueba':return [TEST_EMAIL146]
+    return edited_recipients(raw,mode)
+
+def semantic37(pr,calc):
+    # Only provenance and the narrative may change without a new validation.
+    lots=[{k:r.get(k) for k in ('lot','code','genetic','model','values','params','calc','base','status','prior20','payment','payment20','source_status20')} for r in calc['lots']]
+    obj={'lots':sorted(lots,key=lambda r:r['lot']),'workers':calc['workers'],'totals':calc['totals'],'net':calc['net'],'participants':pr['participants'],'attendance':pr['attendance']}
+    return hashlib.sha256(json.dumps(obj,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+
+def active_review37(pr):
+    return next((r for r in pr.get('reviews37',[]) if r['id']==pr.get('review_active37')),None)
+
+def review_workbook37(s,pr):
+    from openpyxl import load_workbook
+    calc=calculate13(s,pr,pr['calc13']['records'])
+    w=load_workbook(io.BytesIO(export_calc13(pr,calc)))
+    w['Control'].append(['Huella de cálculo',calc_identity14(pr)])
+    w['Control'].append(['Revisión de revisión',pr['revision']])
+    out=io.BytesIO();w.save(out);w.close()
+    return out.getvalue()
+
+def validate_review_file37(blob,pr):
+    if not isinstance(blob,bytes) or not blob or len(blob)>MAX_REVIEW37:raise RuleError('Excel de observaciones inválido o superior al límite.')
+    try:
+        with zipfile.ZipFile(io.BytesIO(blob)) as z:
+            if sum(f.file_size for f in z.infolist())>30_000_000 or any(any(x in f.filename.lower() for x in ('vbaproject','externallinks','embeddings','activex')) for f in z.infolist()):
+                raise RuleError('Usa el Excel de BonoRepro sin macros, archivos incrustados ni conexiones externas.')
+        w=open_xlsx(blob)
+        try:
+            if 'Control' not in w.sheetnames:raise RuleError('Descarga primero el Excel de esta revisión.')
+            meta={a:b for a,b in w['Control'].iter_rows(min_row=1,max_row=12,max_col=2,values_only=True) if a}
+            if meta.get('Expediente')!=pr['id'] or meta.get('Huella de cálculo')!=calc_identity14(pr) or meta.get('Revisión de revisión')!=pr['revision']:
+                raise RuleError('El Excel corresponde a otro expediente o revisión. Descarga el archivo vigente, marca las observaciones y vuelve a cargarlo.')
+        finally:w.close()
+    except RuleError:raise
+    except Exception as ex:raise RuleError('No se pudo validar el Excel de observaciones.') from ex
+
+def chunk_events37(pr,u,group,kind,blob):
+    if not blob:return []
+    raw=base64.b64encode(blob).decode('ascii');parts=[raw[i:i+30000] for i in range(0,len(raw),30000)]
+    digest=hashlib.sha256(blob).hexdigest()
+    return [event('FILE37',pr['id'],pr['revision']+1,u,pr['farm'],{'group':group,'kind':kind,'index':i,'total':len(parts),'sha256':digest,'data':part}) for i,part in enumerate(parts)]
+
+def blob37(s,group,kind):
+    f=s.get('files37',{}).get(group,{}).get(kind)
+    if not f:return None
+    if len(f['parts'])!=f['total'] or set(f['parts'])!=set(range(f['total'])):raise RuleError('Evidencia incompleta.')
+    try:raw=base64.b64decode(''.join(f['parts'][i] for i in range(f['total'])),validate=True)
+    except Exception as ex:raise RuleError('Evidencia inválida.') from ex
+    if len(raw)>MAX_REVIEW37 or hashlib.sha256(raw).hexdigest()!=f['sha256']:raise RuleError('Huella de evidencia incorrecta.')
+    return raw
+
+def review_access37(u,pr):
+    return scope(u,pr['farm']) and u['role'] in ('admin','coordinador_cg','asistente_cg')
+
+def review_files37(s,pr,r,u):
+    if not review_access37(u,pr):raise RuleError('No autorizado para consultar la evidencia.')
+    files=[]
+    for kind,label in [('original','Calculo_Original_Revision'),('observed','Calculo_Observado')]:
+        b=blob37(s,r['id'],kind)
+        if b:files.append((friendly_filename(pr,label+'_'+r['id'][:8]),b))
+    if not files or sum(len(b) for _,b in files)>MAX_REVIEW37:raise RuleError('Evidencia ausente o superior al límite.')
+    return files
+
+def review_package37(s,n,u):
+    pr=s['processes'].get(n['pid']);r=active_review37(pr or {})
+    if not pr or not r or r['id']!=n['id'] or len(pr['done'])!=4 or not can_act(u,pr['farm'],'coordinador_cg'):
+        raise RuleError('Notificación de observaciones fuera de etapa o perfil.')
+    return review_files37(s,pr,r,u)
+
+_apply37_prev=apply
+def apply(s,e):
+    kind=e['event_type'];pid=e['entity_id'];pr=s.get('processes',{}).get(pid);p=json.loads(e['payload_json'])
+    if kind in ('FILE37','RETURN_CALC37'):
+        if not pr or pr['status']!='En gestión' or len(pr['done'])!=6 or pr.get('pending_close') or pr.get('review_active37') or e['revision']!=pr['revision']+1 or e['farm']!=pr['farm'] or e['role'] not in ('admin','coordinador_cg') or not e['actor'] or dt.datetime.fromisoformat(e['timestamp']).tzinfo is None:
+            raise RuleError('Revisión de Coordinación no autorizada o desactualizada.')
+    if kind=='FILE37':
+        group=p['group'];k=p['kind'];i=p['index'];total=p['total']
+        if not re.fullmatch(r'[a-f0-9]{32}',group) or k not in ('original','observed') or not 0<=i<total<=81 or not re.fullmatch(r'[a-f0-9]{64}',p['sha256']) or not re.fullmatch(r'[A-Za-z0-9+/=]{1,30000}',p['data']):raise RuleError('Fragmento de evidencia inválido.')
+        f=s.setdefault('files37',{}).setdefault(group,{}).setdefault(k,{'pid':pid,'revision':e['revision'],'actor':e['actor'],'sha256':p['sha256'],'total':total,'parts':{}})
+        if (f['pid'],f['revision'],f['actor'],f['sha256'],f['total'])!=(pid,e['revision'],e['actor'],p['sha256'],total) or i in f['parts']:raise RuleError('Evidencia duplicada o incompatible.')
+        f['parts'][i]=p['data'];return
+    if kind=='RETURN_CALC37':
+        group=e['event_id'];reason=review_note37(p['evidence']);identity,net=approval_ready14(s,pr,6)
+        if identity!=p['digest']:raise RuleError('El cálculo cambió.')
+        if any(n['pid']==pid and n['state'] in ('En envío','Incierto') for n in s.get('notices14',{}).values()):raise RuleError('Resuelve los avisos en envío o inciertos antes de devolver.')
+        mode=mail_policy146(s)['mode']
+        for k in ('to','coord','prod'):
+            if p[k]!=review_dest37(';'.join(p[k]),mode):raise RuleError('Destinatarios inválidos.')
+        original=blob37(s,group,'original');obs=blob37(s,group,'observed')
+        if not original or bool(obs)!=p['observed'] or sum(map(len,[original,obs or b'']))>MAX_REVIEW37:raise RuleError('Evidencia incompleta o demasiado grande.')
+        for f in s['files37'][group].values():
+            if (f['pid'],f['revision'],f['actor'])!=(pid,e['revision'],e['actor']):raise RuleError('Evidencia pertenece a otra revisión.')
+        validate_review_file37(original,pr)
+        if obs:validate_review_file37(obs,pr)
+        calc=calculate13(s,pr,pr['calc13']['records'])
+        r={'id':group,'reason':reason,'actor':e['actor'],'at':e['timestamp'],'revision':e['revision'],'digest_before':identity,'semantic':semantic37(pr,calc),'net_before':net,'production_done':copy.deepcopy(pr['done'][5]),'production_approval':copy.deepcopy(pr['approvals14']['5']),'coord':p['coord'],'prod':p['prod'],'delivery':snapshot_delivery146(mail_policy146(s)),'observed':bool(obs),'status':'Pendiente de subsanación'}
+        previous=pr['done'][4]['actor']
+        _apply37_prev(s,{**e,'event_type':'REOPEN','payload_json':json.dumps({'step':4,'evidence':reason,'notify14':True,'mail146':True},ensure_ascii=False)})
+        pr['reviews37']=pr.get('reviews37',[])+[r];pr['review_active37']=group;pr['return_notice36']=group
+        n=s['notices14'][group];n.update(activity=STEPS[6][1],return36=True,return37=True,reason36=reason,previous36=previous,source_role36='coordinador_cg',process_status146='Observado',review_net37=net)
+        n['delivery146']['recipients']=p['to'];return
+    r=active_review37(pr or {})
+    if r and kind in ('REOPEN','RESTORE_STAGE_DATA',RECTIFY19,'PROCESS_ARCHIVE14'):
+        raise RuleError('Concluye la subsanación vigente antes de devolver, recuperar o rectificar por otra vía.')
+    if r and kind in ('COMPLETE','LEVANTE_DRAFT18','PROD_DRAFT20'):
+        if s['notices14'][r['id']]['state']!='Aceptado':raise RuleError('Primero debe enviarse y confirmarse el correo de observaciones.')
+    if kind in ('MAIL_CLAIM14','MAIL_RESULT14'):
+        n=s.get('notices14',{}).get(pid,{})
+        if n.get('return37') or n.get('subsanation37'):
+            if e['role'] not in ('admin','coordinador_cg' if n.get('return37') else 'asistente_cg'):raise RuleError('Perfil no autorizado para este aviso.')
+            if kind=='MAIL_CLAIM14':
+                if notice_delivery146(n)['mode']=='prueba' and (p.get('recipients')!=[TEST_EMAIL146] or p.get('cc')):raise RuleError('En prueba solo se permite el buzón de prueba, sin copias.')
+                if not p.get('edited147') or not p.get('attachments'):raise RuleError('La notificación requiere su Excel.')
+    _apply37_prev(s,e)
+    if not r:return
+    if kind=='COMPLETE' and pr.get('pending_close') and pr.get('calc13'):
+        calc=calculate13(s,pr,pr['calc13']['records'])
+        direct=semantic37(pr,calc)==r['semantic']
+        correction=pr['calc13']['reference']
+        r.update(net_after=calc['net'],digest_after=calc_identity14(pr),direct=direct,correction=correction,status='Corrección registrada · pendiente de correo y cierre',corrected_by=e['actor'],corrected_at=e['timestamp'])
+        n=s['notices14'][e['event_id']]
+        n['subsanation37']={k:r[k] for k in ('id','reason','net_before','net_after','direct','correction')}
+        step=6 if direct else 5
+        n.update(next=STEPS[step][1],role=STEPS[step][2],next_role146=STEPS[step][2],due=due(pr['period'],step).isoformat(),completed146=step)
+        n['delivery146']={**r['delivery'],'recipients':r['coord' if direct else 'prod']}
+    elif kind=='STAGE_CLOSE' and len(pr['done'])==5 and 'direct' in r:
+        if r['direct']:
+            calc=calculate13(s,pr,pr['calc13']['records'])
+            if semantic37(pr,calc)!=r['semantic'] or calc_identity14(pr)!=r['digest_after']:raise RuleError('La información cambió después de la subsanación.')
+            pr['done'].append(copy.deepcopy(r['production_done']))
+            a=copy.deepcopy(r['production_approval']);a['digest']=r['digest_after'];a['retained37']={'review':r['id'],'previous_digest':r['digest_before'],'at':e['timestamp']}
+            pr.setdefault('approvals14',{})['5']=a
+        r.update(status='Remitido a Coordinación' if r['direct'] else 'Remitido a nueva validación de Producción',closed_at=e['timestamp'])
+        pr.pop('review_active37',None)
+    elif kind in ('CANCEL','NOT_APPLICABLE'):
+        r.update(status='Expediente cerrado sin pago',closed_at=e['timestamp']);pr.pop('review_active37',None)
+
+_Service37_prev=Service
+class Service(_Service37_prev):
+    def return_calculation37(self,pid,expected,why,to,coord,prod,observed=None,original=None):
+        def build(s):
+            pr=checked_process(s,pid,expected,6,self.user)
+            allow(self.user,pr['farm'],'coordinador_cg')
+            identity,net=approval_ready14(s,pr,6);mode=mail_policy146(s)['mode']
+            reason=review_note37(why);group=uuid.uuid4().hex
+            generated=review_workbook37(s,pr)
+            original_blob=generated if original is None else original
+            validate_review_file37(original_blob,pr)
+            # Preserve the bytes downloaded in this session, but do not accept
+            # user-edited content as the original. Ignore only ZIP/core timestamps.
+            if original is not None:
+                def fingerprint(blob):
+                    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                        return {name:hashlib.sha256(z.read(name)).hexdigest() for name in z.namelist() if name!='docProps/core.xml'}
+                if fingerprint(original)!=fingerprint(generated):raise RuleError('El Excel original cambió; descarga nuevamente la versión vigente.')
+            if observed:validate_review_file37(observed,pr)
+            if len(original_blob)+len(observed or b'')>MAX_REVIEW37:raise RuleError('Los dos Excel juntos no pueden superar 1.8 MB.')
+            payload={'evidence':reason,'digest':identity,'to':review_dest37(to,mode),'coord':review_dest37(coord,mode),'prod':review_dest37(prod,mode),'observed':bool(observed)}
+            return chunk_events37(pr,self.user,group,'original',original_blob)+chunk_events37(pr,self.user,group,'observed',observed)+[event('RETURN_CALC37',pid,expected+1,self.user,pr['farm'],payload,eid=group)]
+        return self.store.commit(build)
+
 
 def result_prod20(r,typ):
     if r.get('calc'):return r['calc']
@@ -4542,6 +4769,69 @@ elif __name__ == "__main__":
             for k in ('exp_period','exp_farm','exp_type','exp_select'):st.session_state.pop(k,None)
         notify21(message,'warning' if 'revisa el estado del aviso' in message else 'success')
 
+    def review_history_ui37(p,where):
+        if not personal_enabled() or not review_access37(u,p) or not p.get('reviews37'):return
+        with st.expander('Observaciones y subsanaciones de Control de Gestión',expanded=bool(p.get('review_active37'))):
+            for r in reversed(p['reviews37']):
+                st.markdown('**'+r['status']+'**')
+                st.caption(mail_date146(r['at'],True)+' · '+r['actor']+' · Revisión '+str(r['revision']))
+                st.write(r['reason'])
+                st.caption(f"Importe anterior: S/ {r['net_before']:,.2f}")
+                if 'net_after' in r:
+                    st.write(f"Importe actualizado: S/ {r['net_after']:,.2f} · Variación: S/ {r['net_after']-r['net_before']:+,.2f}")
+                    st.write('Corrección: '+r['correction'])
+                try:
+                    for f,b in review_files37(state,p,r,u):st.download_button('Descargar '+('Excel observado' if f.startswith('Calculo_Observado') else 'Excel original'),b,f,key='reviewfile37_'+where+r['id']+f)
+                except RuleError as ex:st.warning(str(ex))
+
+    def review_return_ui37(p):
+        with st.expander('Observar el bono y devolver al asistente de cálculo'):
+            st.caption('Se conserva el cálculo original, la validación previa, los participantes y la asistencia. El Excel marcado es evidencia, no cambia el cálculo oficial.')
+            try:
+                approval_ready14(state,p,6)
+                key=p['id']+str(p['revision']);cache='review_original37_'+key
+                if cache not in st.session_state:st.session_state[cache]=review_workbook37(state,p)
+                original=st.session_state[cache]
+                st.download_button('Descargar Excel completo para marcar observaciones',original,friendly_filename(p,'Calculo_Para_Revision_CG'),key='review_original_button37_'+key)
+                mode=mail_policy146(state)['mode'];test=mode=='prueba'
+                with st.form('review_return37_'+key):
+                    why=st.text_area('Observaciones obligatorias',max_chars=500,height=110)
+                    file=st.file_uploader('Adjuntar Excel con celdas marcadas o comentarios (opcional)',type=['xlsx'])
+                    to=st.text_input('Para: asistente de cálculo',value=TEST_EMAIL146 if test else corporate37(p['done'][4]['actor']),disabled=test)
+                    coord=st.text_input('Correo de Coordinación para recibir la subsanación',value=TEST_EMAIL146 if test else corporate37(u['login']),disabled=test)
+                    prod=st.text_input('Correo de Producción si requiere nueva validación',value=TEST_EMAIL146 if test else corporate37(p['done'][5]['actor']),disabled=test)
+                    st.caption('Si no cambia ningún dato validado, retorna a Coordinación. Si cambia, vuelve a Producción. Máximo 1.8 MB entre ambos Excel.')
+                    ok=st.checkbox('Confirmo las observaciones y la devolución a Cálculo del bono.')
+                    if st.form_submit_button('Registrar observaciones',type='primary'):
+                        if not ok:st.warning('Confirma la devolución.')
+                        else:perform(lambda:svc.return_calculation37(p['id'],p['revision'],why,to,coord,prod,file.getvalue() if file else None,original),'Observaciones registradas. Envía el correo para habilitar la subsanación.')
+            except RuleError as ex:st.warning(str(ex))
+
+    def review_mail_ui37(p,n):
+        if not personal_enabled() or not review_access37(u,p):return
+        with st.expander('Correo de observaciones de Coordinación',expanded=n['state']=='Pendiente'):
+            st.caption('Estado: '+n['state'])
+            if n['state']!='Pendiente' or not can_act(u,p['farm'],'coordinador_cg'):return
+            d=notice_delivery146(n);mode=d['mode'];test=mode=='prueba';nid=n['id'];cfg=email_config14()
+            try:
+                files=review_package37(state,n,u)
+                raw=st.text_input('Para',value='; '.join(d['recipients']),key='review_to37_'+nid,disabled=test)
+                cc=st.text_input('CC',key='review_cc37_'+nid,disabled=test)
+                subject=st.text_input('Asunto',value=review_subject37(n),key='review_sub37_'+nid,max_chars=180)
+                note=st.text_area('Mensaje del correo (editable)',value=review_intro37(n),key='review_note37_'+nid,max_chars=4000)
+                recipients=review_dest37(raw,mode);copies=[] if test else edited_cc(cc,recipients)
+                if not subject.strip() or '\n' in subject or '\r' in subject:raise RuleError('Asunto inválido.')
+                draft={**n,'delivery146':{**d,'recipients':recipients},'cc':copies,'custom_subject':subject,'custom_note':note,'attachments':files,'edited147':True}
+                st.caption('Adjuntos: '+', '.join(f for f,_ in files))
+                if st.checkbox('Vista previa',key='review_preview37_'+nid):
+                    import streamlit.components.v1 as components
+                    _,markup=message14({**cfg,'sender':cfg.get('sender') or TEST_EMAIL146},draft,recipients);components.html(markup,height=650,scrolling=True)
+                ok=st.checkbox('Confirmo destinatarios y contenido',key='review_ok37_'+nid)
+                if st.button('Enviar correo de observaciones',key='review_send37_'+nid,type='primary',disabled=not ok or DEMO or not cfg.get('enabled')):
+                    mail_feedback21(dispatch14(svc,cfg,nid,notice=draft),'Correo de observaciones')
+            except (RuleError,StorageError) as ex:st.warning(str(ex))
+            except Exception:st.error('No se confirmó el envío. Consulta el estado en Correos antes de repetir.')
+
     def stage_mail_ui(p):
         # Only the completion that produced the current process revision is eligible.
         # Never fall back to older notices, even for administrators.
@@ -4559,10 +4849,11 @@ elif __name__ == "__main__":
                     if st.button('Cerrar etapa y habilitar siguiente',key='close_'+nid,type='primary'):perform(lambda:svc.close_stage(p['id'],p['revision']),'Etapa cerrada.')
                 else:st.warning('El correo debe ser aceptado antes de cerrar. Consulta Correos para gestionar el reintento.')
                 return
-            raw=st.text_area('Para (correos corporativos)',value='; '.join(d['recipients']),key='mail_to_'+nid)
-            raw_cc=st.text_area('CC (con copia)',key='mail_cc_'+nid,placeholder='correo@donpollo.pe; otro@donpollo.pe')
+            locked_test=bool(n.get('subsanation37') and mode=='prueba')
+            raw=st.text_area('Para (correos corporativos)',value=TEST_EMAIL146 if locked_test else '; '.join(d['recipients']),key='mail_to_'+nid,disabled=locked_test)
+            raw_cc=st.text_area('CC (con copia)',key='mail_cc_'+nid,placeholder='correo@donpollo.pe; otro@donpollo.pe',disabled=locked_test)
             if mode=='prueba':st.caption('Prueba: asunto [PRUEBA]. En Cálculo del bono se adjunta el Excel real; verifica los destinatarios corporativos.')
-            subject=st.text_input('Asunto',value=(closure_subject23(n) if closure_notice23(n) else enabled_subject28(n) if enabled_notice28(n) else participants_subject30(n) if participants_notice30(n) else attendance_subject32(n) if attendance_notice32(n) else calculation_subject33(n) if calculation_notice191(n) else f"Bono pagado | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if paid_notice1911(n) else f"Autorización de pago de bono | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if payment_notice198(n) else f"Solicitud de aprobación de bono | {n['farm']} | {mail_period146(n['period'])}" if executive_notice193(n) else f"BonoRepro | {'Rectificación · ' if n.get('action')=='Rectificación registrada' else ''}{n['activity']} | {n['farm']} | {mail_period146(n['period'])}"),max_chars=180,key='mail_sub_'+nid)
+            subject=st.text_input('Asunto',value=(closure_subject23(n) if closure_notice23(n) else enabled_subject28(n) if enabled_notice28(n) else participants_subject30(n) if participants_notice30(n) else attendance_subject32(n) if attendance_notice32(n) else calculation_subject33(n) if calculation_notice191(n) else f"Bono pagado | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if paid_notice1911(n) else f"Autorización de pago de bono | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if payment_notice198(n) else f"Solicitud de aprobación de bono | {n['farm']} | {n['type']} | {mail_period146(n['period'])}" if executive_notice193(n) else f"BonoRepro | {'Rectificación · ' if n.get('action')=='Rectificación registrada' else ''}{n['activity']} | {n['farm']} | {mail_period146(n['period'])}"),max_chars=180,key='mail_sub_'+nid)
             if closure_notice23(n):
                 note=st.text_area('Mensaje del correo (editable)',value=closure_intro23(n),max_chars=4000,height=150,key='mail_closure23_'+nid)
             elif enabled_notice28(n):
@@ -5570,9 +5861,13 @@ elif __name__ == "__main__":
                                 if i==4 and p.get('calc13') and personal_enabled() and u['role'] in ('admin','asistente_cg','coordinador_cg','jefe_prod','gh','gg'):
                                     calculation_summary(p)
                             else:payroll_context148(p,i)
-                            if can_do and not p.get('pending_close'):
+                            review_history_ui37(p,'work')
+                            review37=active_review37(p)
+                            if review37 and state['notices14'][review37['id']]['state']!='Aceptado':
+                                st.warning('La corrección se habilita cuando Coordinación envíe el correo de observaciones.')
+                            if can_do and not p.get('pending_close') and (not review37 or state['notices14'][review37['id']]['state']=='Aceptado'):
                                 saved=p.get('reopen_backup',{}).get(str(i))
-                                if saved and p.get('observation'):
+                                if saved and p.get('observation') and not p.get('review_active37'):
                                     st.info('Existe información guardada antes de devolver esta etapa. Puedes recuperarla sin volver a registrar los datos.')
                                     if i==2 and saved['data'].get('participants'):
                                         old=saved['data']['participants']['rows'];st.caption(f'{len({r["dni"] for r in old})} trabajadores · {len(old)} asignaciones recuperables')
@@ -5602,7 +5897,8 @@ elif __name__ == "__main__":
                             if p['status']=='Pagado registrado':st.success('Bono finalizado · Pago registrado.')
                             else:st.info('Expediente cerrado: '+p['status']+'.')
                             if p.get('closure'):st.caption('Motivo: '+p['closure']['evidence'])
-                    if can_do and 1<=i<=7:
+                    if can_do and i==6 and not p.get('pending_close') and personal_enabled():review_return_ui37(p)
+                    if can_do and 1<=i<=7 and not p.get('review_active37'):
                         with st.expander('Observar y devolver actividad anterior'):
                             st.caption('Devolver a: '+STEPS[i-1][1]+' · '+ROLES[STEPS[i-1][2]]+' · Registrado por: '+p['done'][i-1]['actor'])
                             mode36=mail_policy146(state)['mode']
@@ -5614,7 +5910,9 @@ elif __name__ == "__main__":
                                     if not ok36:st.warning('Confirma la devolución.')
                                     else:perform(lambda:svc.return_previous36(pid,p['revision'],why36,to36),'Observaciones registradas. Envía el aviso pendiente.')
                     rn36=state.get('notices14',{}).get(p.get('return_notice36'))
-                    if rn36 and rn36['state']!='Cancelado':
+                    if rn36 and rn36.get('return37') and p.get('review_active37'):
+                        review_mail_ui37(p,rn36)
+                    elif rn36 and not rn36.get('return37') and rn36['state']!='Cancelado':
                         with st.expander('Notificación de devolución',expanded=rn36['state']=='Pendiente'):
                             st.write(rn36['reason36']);st.caption('Estado: '+rn36['state']+' · Para: '+', '.join(notice_delivery146(rn36)['recipients']))
                             if rn36['state']=='Pendiente' and can_act(u,p['farm'],rn36['source_role36'],STEPS[i][2]):
@@ -5643,18 +5941,19 @@ elif __name__ == "__main__":
                                 st.dataframe([{'Actividad':STEPS[d['step']][1],'Responsable previsto':ROLES[STEPS[d['step']][2]],'Registrado por':done_actor145(d),'Fecha':d['at'],'Referencia':d['evidence']} for d in p['done']],hide_index=True,use_container_width=True)
                             else:st.caption('El expediente aún no tiene actividades completadas.')
                             rectify_history19(p)
+                            review_history_ui37(p,'history')
                             with st.expander('Registro de cambios'):
                                 st.dataframe([{'Revisión':e['revision'],'Evento':e['event_type'],'Usuario':e['actor'],'Perfil real':ROLES.get(e['role'],e['role']),'Fecha':mail_date146(e['timestamp'],True),'Detalle':json.loads(e['payload_json']).get('evidence',e['event_type'])} for e in state['events'] if e['entity_id']==pid],hide_index=True,use_container_width=True)
                 else:
                     with st.container(key='actions146'):
                         tour150('actions:'+pid,'Acciones del expediente',[step150('Acción a realizar','Elige la acción permitida. Devolver una actividad invalida las revisiones posteriores. Retirar conserva la auditoría.','action146_'),('Sustentar y confirmar','Selecciona la actividad de destino si corresponde. Escribe un motivo obligatorio y confirma únicamente si estás seguro.','[data-testid="stForm"]:has('+key150('br150_actionref_')+')')])
                         choices=[]
-                        if can_coord and personal_enabled() and p.get('participants'):choices.append('Rectificar bono activo')
+                        if can_coord and personal_enabled() and p.get('participants') and not p.get('review_active37'):choices.append('Rectificar bono activo')
                         if can_do:choices.append('Registrar observación')
                         if can_coord:
-                            if i:choices.append('Devolver actividad anterior')
+                            if i and not p.get('review_active37'):choices.append('Devolver actividad anterior')
                             if i<8:choices+=['Cancelar expediente','No aplica pago']
-                        if can_archive:choices.append('Retirar expediente incorrecto')
+                        if can_archive and not p.get('review_active37'):choices.append('Retirar expediente incorrecto')
                         action=st.selectbox('Acción a realizar',choices,key='action146_'+pid+'_'+str(p['revision']))
                         if action=='Rectificar bono activo':rectify_ui19(p)
                         else:
