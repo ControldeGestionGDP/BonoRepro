@@ -1,4 +1,4 @@
-"""BonoRepro V2.0 | gestión por lote, aprobaciones y avisos corporativos.
+"""BonoRepro V2.6 | gestión por lote, aprobaciones y avisos corporativos.
 El diario es la única fuente de verdad. No se modifica ni borra el historial.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='2.5'
+VERSION144='2.6'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -46,6 +46,12 @@ def diagnostic144(exc):
     return ' | '.join(x['type']+' · '+x['frames']+(f" · HTTP {x['http']}" if 'http' in x else '') for x in chain)
 
 def now(): return dt.datetime.now(TZ)
+def greeting26(moment=None):
+    local=now() if moment is None else moment.astimezone(TZ)
+    return 'Buenos días' if local.hour<12 else 'Buenas tardes' if local.hour<19 else 'Buenas noches'
+def refresh_greeting26(value, salute=None):
+    # Solo sustituye el saludo convencional inicial; conserva el resto del texto.
+    return re.sub(r'^(\s*)(?:Buenos d[ií]as|Buenas tardes|Buenas noches)(?=[,.:!\s]|$)',lambda m:m.group(1)+(salute or greeting26()),str(value or ''),count=1,flags=re.IGNORECASE)
 def date_today(): return now().date()
 def stamp(): return now().isoformat(timespec='seconds')
 def text(v): return str(v or '').strip()
@@ -2088,13 +2094,13 @@ def edited_cc(raw,recipients):
 def executive_intro195(n, codes=None):
     stage='cierre de Levante' if n['type']==TYPES[0] else str(n['type'])
     lot_names=', '.join(str(c) for c in (codes if codes is not None else n.get('lots',[])))
-    return f'Se solicita la aprobación del bono correspondiente al {stage}, lotes {lot_names}, con validación de Producción y conformidad de Control de Gestión.'
+    return f'{greeting26()},\n\nSe solicita la aprobación del bono correspondiente al {stage}, lotes {lot_names}, con validación de Producción y conformidad de Control de Gestión.'
 
 def closure_notice23(n):
     return n.get('activity')==STEPS[0][1] and n.get('action') in ('Actividad completada','Actividad validada')
 
 def closure_intro23(n):
-    return f"Buenos días,\n\nSe comunica la confirmación del cierre de los lotes correspondientes a {n['type']} de la granja {n['farm']}, dando inicio al proceso de gestión del bono de reproductoras."
+    return f"{greeting26()},\n\nSe comunica la confirmación del cierre de los lotes correspondientes a {n['type']} de la granja {n['farm']}, dando inicio al proceso de gestión del bono de reproductoras."
 
 def closure_subject23(n):
     stage={TYPES[1]:'Producción I',TYPES[2]:'Producción II'}.get(n['type'],n['type'])
@@ -2126,8 +2132,8 @@ def message14(cfg,n,recipients):
     if not closed and n.get('next_role146') in ROLES:responsible=ROLES[n['next_role146']]
     when=mail_date146(n['created'],True);planned=mail_date146(n.get('due'))
     if n.get('action')=='Actividad observada':status='Observado'
-    salute_hour=now().hour
-    salute='Buenos días' if salute_hour<12 else 'Buenas tardes' if salute_hour<19 else 'Buenas noches'
+    mail_moment=now()
+    salute=greeting26(mail_moment)
     intro='Se registró una actividad del proceso de bonos de reproductoras. A continuación, el estado del expediente y el siguiente paso.'
     if is_sample:intro='Este mensaje utiliza datos ficticios para validar el formato y el envío de BonoRepro. No corresponde a una aprobación ni a un pago real.'
     elif is_test:intro='Este aviso de prueba corresponde a una actividad registrada en BonoRepro. No constituye una notificación oficial.'
@@ -2185,7 +2191,7 @@ def message14(cfg,n,recipients):
           "<table width='100%' cellpadding='0' cellspacing='0' style='border-collapse:collapse;table-layout:fixed;font-family:Arial,Helvetica,sans-serif'><thead><tr><th width='32%' bgcolor='#19385E' style='background-color:#19385E;color:#FFFFFF;padding:10px 12px;font-size:12px;text-align:left'>Concepto</th><th width='68%' bgcolor='#19385E' style='background-color:#19385E;color:#FFFFFF;padding:10px 12px;font-size:12px;text-align:left'>Detalle</th></tr></thead><tbody>"+''.join(rows)+"</tbody></table>"+link+
           f"<p style='font-size:13px;line-height:1.6;color:#263B52;margin:22px 0 0'>Saludos cordiales,<br><b>{signature_html}</b></p>"
           "</td></tr><tr><td align='center' bgcolor='#E8F0F7' style='background-color:#E8F0F7;padding:16px;color:#5B728A;font-size:11px'>Notificación automatizada | BonoRepro · Grupo Don Pollo</td></tr></table></td></tr></table></body></html>")
-    body=(('PRUEBA · '+('Datos ficticios. ' if is_sample else '')+'No constituye una notificación oficial.\n\n') if is_test else '')+intro+'\n\n'+(f'Avance: {progress} ({pct})\nEstado: {status}\nSiguiente actividad: {next_name}\nResponsable: {responsible}\nFecha prevista: {planned}\n\n' if show_tracking24 else '')+'\n'.join(f'{k}: {v}' for k,v in fields)+(f'\n\n{url}' if url else '')+'\n\nSaludos cordiales,\n'+signature_text+'\nGrupo Don Pollo'
+    body=(('PRUEBA · '+('Datos ficticios. ' if is_sample else '')+'No constituye una notificación oficial.\n\n') if is_test else '')+salute+',\n\n'+intro+'\n\n'+(f'Avance: {progress} ({pct})\nEstado: {status}\nSiguiente actividad: {next_name}\nResponsable: {responsible}\nFecha prevista: {planned}\n\n' if show_tracking24 else '')+'\n'.join(f'{k}: {v}' for k,v in fields)+(f'\n\n{url}' if url else '')+'\n\nSaludos cordiales,\n'+signature_text+'\nGrupo Don Pollo'
     if n.get('executive193') and not payment_notice198(n):
         x=n['executive193'];money=lambda v:f'S/ {v:,.2f}'
         subject=prefix+(n.get('custom_subject') or f"Solicitud de aprobación de bono | {n['farm']} | {period}")
@@ -2199,13 +2205,13 @@ def message14(cfg,n,recipients):
         lr+='<tr bgcolor="#EAF3FC">'+cell('TOTAL')+cell('—')+cell(money(x['net']),'right')+cell(share(x['net']),'right')+'</tr>'
         gr=''.join('<tr>'+cell(k)+cell(money(v),'right')+cell(share(v),'right')+'</tr>' for k,v in sorted(x['groups'].items(),key=lambda kv:-kv[1]))
         executive_text=n.get('custom_note') if n.get('edited147') and 'custom_note' in n else executive_intro195(n,[r['code'] for r in lots])
-        executive_text=str(executive_text or '')
+        executive_text=refresh_greeting26(executive_text,salute)
         executive_html=_html.escape(executive_text,quote=True).replace('\r\n','\n').replace('\r','\n').replace('\n','<br>')
         rich=f'<html><body style="font-family:Arial;color:#263B52;background:#F1F5F9"><table width="100%" cellpadding="18" cellspacing="0" bgcolor="#FFFFFF" style="max-width:800px;margin:auto"><tr><td bgcolor="#094780" style="color:white"><small>GRUPO DON POLLO | GERENCIA DE PLANEAMIENTO ESTRATÉGICO</small><h2>Solicitud de aprobación de bono</h2>{h(stage)} · {h(n["farm"])} · {h(period)}</td></tr><tr><td bgcolor="#ED701B" height="4" style="padding:0;font-size:1px">&nbsp;</td></tr><tr><td>{warning}<p style="line-height:1.6">{executive_html}</p><table width="100%" cellpadding="14" bgcolor="#F1F5F9"><tr><td>IMPORTE NETO PROPUESTO<h1 style="color:#094780">{money(x["net"])}</h1>{x["count"]} beneficiarios con pago · {x["lots"]} lotes</td></tr></table><h3 style="color:#094780">01. Distribución económica por lote</h3><table width="100%" cellspacing="0">{head(["Lote","Bono base","Importe a pagar","% del total"])}{lr}</table><h3 style="color:#094780">02. Distribución económica por cargo</h3><table width="100%" cellspacing="0">{head(["Cargo","Importe a pagar","% del total"])}{gr}</table><p style="margin-top:24px;line-height:1.6">Se adjunta el resumen ejecutivo y el detalle de pago para su aprobación.</p><p>Saludos cordiales,<br><b>Gerencia de Planeamiento Estratégico</b></p></td></tr></table></body></html>'
         body=('PRUEBA — No constituye solicitud oficial.\n' if is_test else '')+executive_text+'\n\n'+f'Solicitud de aprobación de bono | {stage} | {n["farm"]} | {period}\nLotes: {lot_names}\nImporte neto propuesto: {money(x["net"])}\nBeneficiarios con pago: {x["count"]}\nDistribución por lote:\n'+'\n'.join(f'{r["genetic"]} {r["code"]}: {money(r["net"])} ({share(r["net"])})' for r in lots)+'\nDistribución por cargo:\n'+'\n'.join(f'{k}: {money(v)}' for k,v in sorted(x['groups'].items()))+'\n\nSe adjunta el resumen ejecutivo y el detalle de pago para su aprobación.\n\nSaludos cordiales,\nGerencia de Planeamiento Estratégico'
     if payment_notice198(n) and n.get('executive193'):
         x=n['executive193']; money=lambda v:f'S/ {v:,.2f}'
-        note=str(n.get('custom_note',payment_intro198(n)))
+        note=refresh_greeting26(n.get('custom_note',payment_intro198(n)),salute)
         note_html=_html.escape(note,quote=True).replace('\r\n','\n').replace('\n','<br>')
         warning='<p style="color:#A65A16"><b>PRUEBA — No autoriza ningún pago.</b></p>' if is_test else ''
         heading='Autorización de pago'
@@ -2220,7 +2226,7 @@ def message14(cfg,n,recipients):
         body=('PRUEBA — No autoriza ningún pago.\n\n' if is_test else '')+note+f'\n\n{heading} | {n["farm"]} | {stage} | {period}\n{amount_label}: {money(x["net"])}\nTrabajadores con pago: {x["count"]}\nLotes comprendidos: {x["lots"]}\nLotes: {lot_names}\nExcel adjunto: {filename}\n\nSaludos cordiales,\nGerencia General'
     if paid_notice1911(n) and n.get('executive193'):
         x=n['executive193']; money=lambda v:f'S/ {v:,.2f}'
-        note=str(n.get('custom_note',paid_intro1911(n)))
+        note=refresh_greeting26(n.get('custom_note',paid_intro1911(n)),salute)
         note_html=_html.escape(note,quote=True).replace('\r\n','\n').replace('\n','<br>')
         warning='<p style="color:#A65A16"><b>PRUEBA — No confirma ningún pago.</b></p>' if is_test else ''
         heading='Confirmación de pago'
@@ -2235,7 +2241,7 @@ def message14(cfg,n,recipients):
         body=('PRUEBA — No confirma ningún pago.\n\n' if is_test else '')+note+f'\n\n{heading} | {n["farm"]} | {stage} | {period}\n{amount_label}: {money(x["net"])}\nBeneficiarios autorizados: {x["count"]}\nLotes comprendidos: {x["lots"]}\nLotes: {lot_names}\nExcel adjunto: {filename}\n\nSaludos cordiales,\nGerencia de Gestión Humana'
     if closure_notice23(n):
         subject=prefix+(n.get('custom_subject') or closure_subject23(n))
-        note=str(n.get('custom_note',closure_intro23(n)))
+        note=refresh_greeting26(n.get('custom_note',closure_intro23(n)),salute)
         note_html=_html.escape(note).replace('\n','<br>')
         warning='<p style="color:#A65A16;font-weight:bold">PRUEBA — No constituye una notificación oficial.</p>' if is_test else ''
         count=completed if isinstance(completed,int) and 0<=completed<=9 else 1
@@ -2252,7 +2258,8 @@ def message14(cfg,n,recipients):
         owner='Gerencia de Planeamiento Estratégico' if next_name==STEPS[1][1] else responsible
         rich=f'''<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"></head><body style="margin:0;background:#F1F5F9;font-family:Arial,Helvetica,sans-serif;color:#263B52"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#F1F5F9"><tr><td align="center" style="padding:20px 8px"><table role="presentation" width="760" cellpadding="0" cellspacing="0" bgcolor="#FFFFFF" style="width:100%;max-width:760px"><tr><td bgcolor="#094780" style="padding:26px;color:#FFFFFF"><div style="font-size:11px;font-weight:bold">GRUPO DON POLLO · GERENCIA DE PRODUCCIÓN</div><div style="font-size:27px;font-weight:bold;margin-top:10px">Cierre de lotes confirmado</div><div style="font-size:16px;margin-top:6px">Bono de reproductoras</div><div style="font-size:13px;color:#DCE8F4;margin-top:8px">{h(n['farm'])} | {h(n['type'])} | {h(period)}</div></td></tr><tr><td bgcolor="#ED701B" height="4" style="font-size:1px;line-height:4px">&nbsp;</td></tr><tr><td style="padding:24px;font-size:14px;line-height:1.6">{warning}<p style="margin:0 0 20px">{note_html}</p><table role="presentation" width="100%" cellpadding="8" cellspacing="0" bgcolor="#F1F5F9"><tr><td><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="font-size:12px;font-weight:bold;color:#526B80;padding:0 4px">LOTES CONFIRMADOS</td><td align="right" style="font-size:17px;font-weight:bold;color:#094780;padding:0 4px">{len(codes)} {"lote" if len(codes)==1 else "lotes"}</td></tr></table><table role="presentation" width="100%" cellspacing="4" cellpadding="0">{''.join(lot_rows)}</table></td></tr></table>{tracking_html24}<p style="margin-top:24px">Saludos cordiales,<br><b>Gerencia de Producción</b><br>Área de Reproductoras</p></td></tr><tr><td align="center" bgcolor="#E8F0F7" style="padding:12px;font-size:11px;color:#526B80">BonoRepro · Grupo Don Pollo<br>Registro: {h(when)}</td></tr></table></td></tr></table></body></html>'''
         body=('PRUEBA — No constituye una notificación oficial.\n\n' if is_test else '')+note+f'\n\nLotes confirmados: {", ".join(codes)}\nAvance: {count}/9 ({percent}%)\nSiguiente actividad: {next_title}\nResponsable: {owner}\nFecha programada: {planned}'+('\nActividad fuera del plazo programado' if late and not closed else '')+'\n\nFavor continuar con la siguiente actividad del proceso, conforme a la programación establecida.\n\nSaludos cordiales,\nGerencia de Producción\nÁrea de Reproductoras'
-    msg=EmailMessage();msg['Subject']=subject;msg['From']=sender;msg['To']=', '.join(recipients);msg['Message-ID']=f'<bonorepro-{n["id"]}@{sender.split("@")[1]}>';msg.set_content(body,cte='quoted-printable');msg.add_alternative(rich,subtype='html',cte='quoted-printable')
+    from email.utils import format_datetime
+    msg=EmailMessage();msg['Date']=format_datetime(mail_moment);msg['Subject']=subject;msg['From']=sender;msg['To']=', '.join(recipients);msg['Message-ID']=f'<bonorepro-{n["id"]}@{sender.split("@")[1]}>';msg.set_content(body,cte='quoted-printable');msg.add_alternative(rich,subtype='html',cte='quoted-printable')
     cc=edited_cc(';'.join(n.get('cc',[])),recipients)
     if cc:msg['Cc']=', '.join(cc)
     for filename,blob in n.get('attachments',[]):msg.add_attachment(blob,maintype='application',subtype='vnd.openxmlformats-officedocument.spreadsheetml.sheet',filename=filename)
@@ -2313,13 +2320,13 @@ def payment_notice198(n):
 
 def payment_intro198(n):
     stage='cierre de Levante' if n['type']==TYPES[0] else n['type']
-    return f"Buenos días,\n\nSe autoriza el pago del bono correspondiente al {stage}, lotes {', '.join(map(str,n['lots']))}. Favor proceder con la gestión del pago según el detalle adjunto."
+    return f"{greeting26()},\n\nSe autoriza el pago del bono correspondiente al {stage}, lotes {', '.join(map(str,n['lots']))}. Favor proceder con la gestión del pago según el detalle adjunto."
 
 def paid_notice1911(n):
     return n.get('activity')==STEPS[8][1] and n.get('action') in ('Pago registrado','Actividad completada','Actividad validada')
 
 def paid_intro1911(n):
-    return f"Buenos días,\n\nSe informa que Gestión Humana ha registrado el pago del bono de reproductoras de {n['farm']}, conforme a la autorización de Gerencia General."
+    return f"{greeting26()},\n\nSe informa que Gestión Humana ha registrado el pago del bono de reproductoras de {n['farm']}, conforme a la autorización de Gerencia General."
 
 def executive_package193(state,n,user):
     from openpyxl import Workbook
@@ -5232,7 +5239,7 @@ elif __name__ == "__main__":
                             else:st.caption('El expediente aún no tiene actividades completadas.')
                             rectify_history19(p)
                             with st.expander('Registro de cambios'):
-                                st.dataframe([{'Revisión':e['revision'],'Evento':e['event_type'],'Usuario':e['actor'],'Perfil real':ROLES.get(e['role'],e['role']),'Fecha':e['timestamp'],'Detalle':json.loads(e['payload_json']).get('evidence',e['event_type'])} for e in state['events'] if e['entity_id']==pid],hide_index=True,use_container_width=True)
+                                st.dataframe([{'Revisión':e['revision'],'Evento':e['event_type'],'Usuario':e['actor'],'Perfil real':ROLES.get(e['role'],e['role']),'Fecha':mail_date146(e['timestamp'],True),'Detalle':json.loads(e['payload_json']).get('evidence',e['event_type'])} for e in state['events'] if e['entity_id']==pid],hide_index=True,use_container_width=True)
                 else:
                     with st.container(key='actions146'):
                         tour150('actions:'+pid,'Acciones del expediente',[step150('Acción a realizar','Elige la acción permitida. Devolver una actividad invalida las revisiones posteriores. Retirar conserva la auditoría.','action146_'),('Sustentar y confirmar','Selecciona la actividad de destino si corresponde. Escribe un motivo obligatorio y confirma únicamente si estás seguro.','[data-testid="stForm"]:has('+key150('br150_actionref_')+')')])
@@ -5275,7 +5282,7 @@ elif __name__ == "__main__":
                 if rows:st.dataframe(rows,hide_index=True,use_container_width=True)
                 else:empty('Sin historial en esta selección','Cambia los filtros para consultar otros periodos.')
             else:
-                if journal:st.dataframe([{'Fecha':e['timestamp'],'Expediente':e['entity_id'],'Acción':e['event_type'],'Revisión':e['revision'],'Usuario':e['actor'],'Perfil real':ROLES.get(e['role'],e['role']),'Sustento':json.loads(e['payload_json']).get('evidence',e['event_type'])} for e in reversed(journal)],hide_index=True,use_container_width=True)
+                if journal:st.dataframe([{'Fecha':mail_date146(e['timestamp'],True),'Expediente':e['entity_id'],'Acción':e['event_type'],'Revisión':e['revision'],'Usuario':e['actor'],'Perfil real':ROLES.get(e['role'],e['role']),'Sustento':json.loads(e['payload_json']).get('evidence',e['event_type'])} for e in reversed(journal)],hide_index=True,use_container_width=True)
                 else:empty('Sin actividades registradas','El historial se actualiza al realizar cada actividad.')
         elif rows:st.dataframe(rows,hide_index=True,use_container_width=True)
         else:empty('Sin historial en esta selección','Cambia los filtros para consultar otros periodos.')
