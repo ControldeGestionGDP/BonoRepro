@@ -30,7 +30,7 @@ ITERATIONS=600_000
 class RuleError(ValueError): pass
 class StorageError(RuntimeError): pass
 
-VERSION144='2.0'
+VERSION144='2.1'
 EVENTS_TTL=12  # segundos que se reutiliza la lectura de Google Sheets entre usuarios y reruns
 
 def diagnostic144(exc):
@@ -588,6 +588,7 @@ class Service(_ServiceV10):
         def build(s):
             vs=s.get('payrolls',{}).get(parsed['period'],[])
             if len(vs)!=expected or (vs and not replace):raise RuleError('Confirma la nueva versión y actualiza la vista.')
+            if vs and vs[-1].get('digest')==parsed['digest']:raise RuleError('Esta planilla ya está guardada. No se creó una nueva versión.')
             return checked_event('PAYROLL_IMPORT','PLAN-'+parsed['period'],expected+1,self.user,'Todas',{k:parsed[k] for k in ('period','rows','digest')})
         return self.store.commit(build)
     def change(self,pid,expected,kind,evidence,step=None):
@@ -2738,7 +2739,9 @@ class Service(_Service18_prev):
         def build(s):
             pr=checked_process(s,pid,expected,4,self.user)
             if pr['type']!=TYPES[0]:raise RuleError('El borrador corresponde a Levante.')
-            return checked_event('LEVANTE_DRAFT18',pid,expected+1,self.user,pr['farm'],{'records':draft_snapshot18(pr,s,records)})
+            snapshot=draft_snapshot18(pr,s,records)
+            if same_draft21(pr.get('levante_draft18'),snapshot):raise RuleError('Este borrador ya está guardado. No se creó un registro duplicado.')
+            return checked_event('LEVANTE_DRAFT18',pid,expected+1,self.user,pr['farm'],{'records':snapshot})
         return self.store.commit(build)
 
 # ---------- V1.9: rectificación puntual, sin reabrir fuentes productivas ----------
@@ -3176,7 +3179,9 @@ class Service(_Service20_prev):
     def save_draft20(self,pid,expected,records):
         def build(s):
             pr=checked_process(s,pid,expected,4,self.user)
-            return checked_event('PROD_DRAFT20',pid,expected+1,self.user,pr['farm'],{'records':draft_prod20(pr,s,records)})
+            snapshot=draft_prod20(pr,s,records)
+            if same_draft21(pr.get('prod_draft20'),snapshot):raise RuleError('Este borrador ya está guardado. No se creó un registro duplicado.')
+            return checked_event('PROD_DRAFT20',pid,expected+1,self.user,pr['farm'],{'records':snapshot})
         return self.store.commit(build)
     def submit_calc13(self,pid,expected,records,reference):
         if not records or not all(r.get('model')==RT20 for r in records):return super().submit_calc13(pid,expected,records,reference)
@@ -3334,6 +3339,17 @@ def export_prod20(w,pr,calc):
     for c,ww in [('A',15),('B',55),('C',62),('D',24),('E',24)]:sh.column_dimensions[c].width=ww
     sh.freeze_panes='C2';sh.auto_filter.ref=sh.dimensions
 
+
+def same_draft21(saved,records):
+    if not saved:return False
+    def canonical(items):
+        return sorted(items,key=lambda r:r['lot'])
+    return canonical(saved.get('records',[]))==canonical(records)
+
+def mail_result21(result,context='Correo'):
+    if result=='Aceptado':return 'success',context+': aceptado por el servidor. No confirma entrega final.'
+    if result=='Rechazado':return 'error',context+': rechazado por el servidor. Revisa Correos antes de reintentar.'
+    return 'warning',context+': envío no confirmado. Verifica el buzón y el estado del aviso antes de repetir.'
 
 if __name__ == "__main__" and sys.argv[1:] == ["--crear-usuario"]:
     crear_usuario_cli()
@@ -3997,7 +4013,7 @@ elif __name__ == "__main__":
                 st.button('Entrar a modo práctica',key='practice_install145',on_click=switch_practice145,args=(True,))
                 confirm=st.checkbox('Confirmo que este es el libro autorizado y que sus permisos son adecuados.')
                 if st.button('Inicializar BonoRepro',disabled=not confirm,type='primary'):
-                    store.initialize();st.rerun()
+                    store.initialize();st.session_state.rt_flash='Base de BonoRepro inicializada correctamente.';st.rerun()
             else: st.warning('Un administrador debe inicializar la base.')
             if st.button('Cerrar sesión'):clear_session();st.rerun()
             st.stop()
@@ -4047,22 +4063,46 @@ elif __name__ == "__main__":
 
     st.markdown(f'<div class="context"><span>GRUPO DON POLLO &nbsp; / &nbsp; GERENCIA DE PLANEAMIENTO ESTRATÉGICO</span><span>{"ENTORNO DE PRÁCTICA" if DEMO else ""} {now():%d/%m/%Y}</span></div>',unsafe_allow_html=True)
     if PRACTICE:st.info('Modo práctica: usa solo datos ficticios. No se guarda en Google Sheets, no se envían correos y al salir se descartan los registros.')
-    if st.session_state.get('rt_flash'):st.success(st.session_state.pop('rt_flash'))
+    def notify21(message,level='success',rerun=True):
+        st.session_state['rt_feedback21']={'message':str(message),'level':level,'at':now().strftime('%d/%m/%Y %H:%M:%S'),'fresh':True}
+        if rerun:st.rerun()
+    def mail_feedback21(result,context='Correo'):
+        level,message=mail_result21(result,context)
+        notify21(message,level)
+    old_flash=st.session_state.pop('rt_flash',None)
+    if old_flash:notify21(old_flash,rerun=False)
+    feedback_slot=st.empty()
+    def render_feedback21():
+        item=st.session_state.get('rt_feedback21')
+        if not item:return
+        with feedback_slot.container():
+            a,b=st.columns([8,1])
+            getattr(a,item['level'])(item['message'])
+            a.caption('Última operación · '+item['at'])
+            if b.button('✕',key='dismiss_feedback21',help='Cerrar confirmación'):
+                st.session_state.pop('rt_feedback21',None);st.rerun()
+        if item.pop('fresh',False) and hasattr(st,'toast'):
+            st.toast(item['message'],icon={'success':'✅','warning':'⚠️','error':'❌','info':'ℹ️'}[item['level']])
+    render_feedback21()
     def email_config14():
         return {} if DEMO else st.secrets.get('email',{})
     def perform(fn,message,open_process=False):
-        try: e=fn()
-        except RuleError as ex:st.warning(str(ex));return
+        st.session_state.pop('rt_feedback21',None);feedback_slot.empty()
+        try:
+            with st.spinner('Registrando operación…'):
+                e=fn()
+        except RuleError as ex:notify21(str(ex),'warning',False);st.warning(str(ex));return
         except StorageError as ex:
             ref=uuid.uuid4().hex[:8];detail=diagnostic144(ex)
             logging.getLogger('bonorepro').warning('BR %s almacenamiento %s: %s',VERSION144,ref,detail)
-            st.error(str(ex))
+            notify21(str(ex),'error',False);st.error(str(ex))
             if u['role']=='admin':
                 st.caption('Diagnóstico de almacenamiento');st.code('BonoRepro '+VERSION144+' | '+ref+' | '+detail,language='text')
             return
         except Exception as ex:
             ref=uuid.uuid4().hex[:8];detail=diagnostic144(ex)
             logging.getLogger('bonorepro').error('BR %s operación %s: %s',VERSION144,ref,detail)
+            notify21(f'No se pudo confirmar la operación. Referencia: {ref}. Actualiza antes de repetir.','error',False)
             st.error(f'No se pudo confirmar la operación. Referencia: {ref}.')
             if u['role']=='admin':
                 st.caption('Diagnóstico de la operación');st.code('BonoRepro '+VERSION144+' | '+ref+' | '+detail,language='text')
@@ -4080,7 +4120,7 @@ elif __name__ == "__main__":
         if open_process and isinstance(e,dict):
             st.session_state.rt_selected=e['entity_id'];st.session_state.rt_nav='Expedientes';st.session_state.exp_mode145='work';st.session_state.pop('exp_view146',None)
             for k in ('exp_period','exp_farm','exp_type','exp_select'):st.session_state.pop(k,None)
-        st.session_state.rt_flash=message;st.rerun()
+        notify21(message,'warning' if 'revisa el estado del aviso' in message else 'success')
 
     def stage_mail_ui(p):
         # Only the completion that produced the current process revision is eligible.
@@ -4150,10 +4190,13 @@ elif __name__ == "__main__":
                 if attachments:st.caption('Adjunto: '+', '.join(a for a,_ in attachments))
                 ok=st.checkbox('Confirmo destinatarios y contenido del correo',key='mail_ok_'+nid)
                 if st.button('Enviar correo',key='mail_send_'+nid,type='primary',disabled=not ok or DEMO or cfg.get('enabled') is not True):
+                    st.session_state.pop('rt_feedback21',None);feedback_slot.empty()
                     try:
-                        result=dispatch14(svc,cfg,nid,notice=draft);st.session_state.rt_flash='Correo: '+result;st.rerun()
-                    except (RuleError,StorageError) as ex:st.warning(str(ex))
-                    except Exception:st.error('Envío no confirmado. Consulta la bandeja de avisos antes de repetir.')
+                        with st.spinner('Enviando correo…'):
+                            result=dispatch14(svc,cfg,nid,notice=draft)
+                        mail_feedback21(result)
+                    except (RuleError,StorageError) as ex:notify21(str(ex),'warning',False);st.warning(str(ex))
+                    except Exception:notify21('Envío no confirmado. Consulta la bandeja de avisos antes de repetir.','error',False);st.error('Envío no confirmado. Consulta la bandeja de avisos antes de repetir.')
             except RuleError as ex:st.warning(str(ex))
 
     def status(p):return display_status(p)
@@ -4793,7 +4836,7 @@ elif __name__ == "__main__":
                     st.info('Participantes y cargos sugeridos desde primera etapa. Puedes agregar, retirar o corregir; confirma los porcentajes de este nuevo corte. La asistencia se registrará por separado.')
                     if omitidos:st.warning('No figuran en la planilla actual o requieren homologar cargo: '+', '.join(omitidos))
                     if st.button('Recuperar sugerencias de primera etapa',key='seed20_'+draftkey):
-                        draft['undo']=list(pending);draft['rows']=precargados;draft['epoch']+=1;st.rerun()
+                        draft['undo']=list(pending);draft['rows']=precargados;draft['epoch']+=1;notify21('Sugerencias de primera etapa recuperadas en la matriz. Confirma participantes para guardar.')
 
             st.caption('Agrega solo a quienes participaron. La planilla es una referencia, no una lista de beneficiarios.')
             mode=st.radio('Cómo agregar participantes',['Pegar DNI','Buscar personal','Importar Excel'],horizontal=True,key='part_mode_'+draftkey)
@@ -4813,7 +4856,7 @@ elif __name__ == "__main__":
                     for d in found:
                         r=master[d];suggest=ROLE_SUGGEST.get(norm(r['role']),'')
                         draft['rows'].append(dict(zip(cols,[d,r['name'],r['role'],suggest if suggest in allowed else '',*[None]*len(p['lots'])])))
-                    draft['epoch']+=1;st.rerun()
+                    draft['epoch']+=1;notify21('Participantes agregados a la matriz. Pendiente de confirmar y guardar.')
             elif mode=='Buscar personal':
                 q=st.text_input('Buscar por DNI, nombres o apellidos',key='part_search_'+draftkey)
                 matches=[d for d,r in master.items() if q.strip() and all(t in norm(d+' '+r['name']) for t in norm(q).split()) and d not in {x['DNI'] for x in draft['rows']}]
@@ -4823,7 +4866,7 @@ elif __name__ == "__main__":
                     for d in selected:
                         r=master[d];suggest=ROLE_SUGGEST.get(norm(r['role']),'')
                         draft['rows'].append(dict(zip(cols,[d,r['name'],r['role'],suggest if suggest in allowed else '',*[None]*len(p['lots'])])))
-                    draft['epoch']+=1;st.rerun()
+                    draft['epoch']+=1;notify21('Participantes agregados a la matriz. Pendiente de confirmar y guardar.')
             else:
                 st.download_button('Descargar formato vacío de participantes',matrix13('Participantes',p,state,period=period,blank=True),file_name=friendly_filename(p,'Participantes'),mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',key='dpart_'+draftkey)
                 upload=st.file_uploader('Subir formato completado',type=['xlsx'],key='upart_'+draftkey)
@@ -4841,7 +4884,7 @@ elif __name__ == "__main__":
                             row[cols[4+p['lots'].index(r['lot'])]]=r['pct']
                         existing={(r['DNI'],r['Cargo bono']) for r in draft['rows']}
                         if existing & set(grouped):raise RuleError('Hay personas y cargos ya registrados. Retira esas filas antes de importar para evitar duplicados.')
-                        draft.pop('undo',None);draft['rows']=list(pending);draft['rows'].extend(grouped.values());draft['imports'].append(digest);draft['epoch']+=1;st.rerun()
+                        draft.pop('undo',None);draft['rows']=list(pending);draft['rows'].extend(grouped.values());draft['imports'].append(digest);draft['epoch']+=1;notify21('Excel incorporado a la matriz. Confirma participantes para guardar.')
                     except RuleError as ex:st.error(str(ex))
             st.markdown('### Participantes seleccionados')
             if not draft['rows']:
@@ -4880,17 +4923,16 @@ elif __name__ == "__main__":
                                 row=grouped.setdefault(k,dict(zip(cols,[r['dni'],person['name'],person['role'],r['role'],*[None]*len(p['lots'])])))
                                 row[cols[4+p['lots'].index(r['lot'])]]=r['pct']
                             draft['undo']=[dict(r) for r in updated];draft['rows']=list(grouped.values());draft['epoch']+=1
-                            st.session_state[draftkey+'_excel_ok']=True;st.rerun()
+                            notify21('Matriz actualizada desde Excel. Confirma participantes para guardar.')
                     except (RuleError,ValueError,KeyError,TypeError) as ex:st.error(str(ex))
-                if st.session_state.pop(draftkey+'_excel_ok',False):st.success('Matriz actualizada. Revisa y confirma participantes para guardar el registro.')
             if 'undo' in draft and st.button('Deshacer última importación de Excel',key='part_undo_'+draftkey):
-                draft['rows']=draft.pop('undo');draft['epoch']+=1;st.rerun()
+                draft['rows']=draft.pop('undo');draft['epoch']+=1;notify21('Última importación deshecha en la matriz local.')
             # Keep the editor baseline stable across reruns; commit edits before changing the row set.
             if st.button('Aplicar cambios de la matriz',key='part_apply_'+draftkey):
-                draft['rows']=updated;draft['epoch']+=1;st.rerun()
+                draft['rows']=updated;draft['epoch']+=1;notify21('Cambios aplicados a la matriz local. Confirma participantes para guardar.')
             remove=st.multiselect('Retirar participantes',sorted({r['DNI'] for r in updated}),format_func=lambda d:d+' · '+master[d]['name'],key='part_remove_'+draftkey+str(epoch))
             if st.button('Retirar seleccionados',disabled=not remove,key='part_del_'+draftkey):
-                draft.pop('undo',None);draft['rows']=[r for r in updated if r['DNI'] not in remove];draft['imports']=[];draft['epoch']+=1;st.rerun()
+                draft.pop('undo',None);draft['rows']=[r for r in updated if r['DNI'] not in remove];draft['imports']=[];draft['epoch']+=1;notify21('Participantes retirados de la matriz local. Confirma para guardar.')
             try:
                 rows=[]
                 for r in updated:
@@ -5231,13 +5273,14 @@ elif __name__ == "__main__":
                 st.caption('Los avisos ya registrados conservan su modo y destinatarios originales.')
                 left,right=st.columns([1,1])
                 if left.button('Enviar correo de prueba',type='primary',key='sample_send146',disabled=not send_enabled,use_container_width=True):
+                    st.session_state.pop('rt_feedback21',None);feedback_slot.empty()
                     try:
                         e=svc.sample_mail146()
                         with st.spinner('Enviando muestra a '+TEST_EMAIL146+'…'):
                             result=dispatch14(svc,cfg,e['event_id'],True)
-                        st.session_state.rt_flash='Correo de prueba: '+result.lower()+'. Destinatario: '+TEST_EMAIL146;st.rerun()
-                    except (RuleError,StorageError) as ex:st.warning(str(ex))
-                    except Exception:st.error('No se confirmó el envío. Revisa la bandeja de avisos antes de repetir.')
+                        mail_feedback21(result,'Correo de prueba')
+                    except (RuleError,StorageError) as ex:notify21(str(ex),'warning',False);st.warning(str(ex))
+                    except Exception:notify21('No se confirmó el envío. Revisa la bandeja de avisos antes de repetir.','error',False);st.error('No se confirmó el envío. Revisa la bandeja de avisos antes de repetir.')
                 show_preview=right.checkbox('Ver ejemplo del correo',key='sample_preview146')
                 if show_preview:
                     sample_state=replay([])
@@ -5273,10 +5316,13 @@ elif __name__ == "__main__":
                     if n['state']=='Pendiente':
                         ok=st.checkbox('Confirmo enviar este aviso a los destinatarios indicados.',key='mail_confirm146_'+nid) if d['mode']=='oficial' else True
                         if st.button('Enviar aviso pendiente',type='primary',key='mail_send146_'+nid,use_container_width=True,disabled=not send_enabled or not ok):
+                            st.session_state.pop('rt_feedback21',None);feedback_slot.empty()
                             try:
-                                result=dispatch14(svc,cfg,nid,True,notice=n);st.session_state.rt_flash='Correo '+MAIL_MODES146[d['mode']].lower()+': '+result.lower();st.rerun()
-                            except (RuleError,StorageError) as ex:st.warning(str(ex))
-                            except Exception:st.error('No se confirmó el envío. Revisa el buzón antes de repetir.')
+                                with st.spinner('Enviando aviso…'):
+                                    result=dispatch14(svc,cfg,nid,True,notice=n)
+                                mail_feedback21(result,'Correo '+MAIL_MODES146[d['mode']].lower())
+                            except (RuleError,StorageError) as ex:notify21(str(ex),'warning',False);st.warning(str(ex))
+                            except Exception:notify21('No se confirmó el envío. Revisa el buzón antes de repetir.','error',False);st.error('No se confirmó el envío. Revisa el buzón antes de repetir.')
                     else:
                         with st.form('mail_retry146_'+nid):
                             why=st.text_area('Sustento de reintento',max_chars=250,height=75)
